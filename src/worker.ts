@@ -1007,8 +1007,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   // ---- 更新渠道 ----
   // 只汇报、不安装：比对已装版本与仓库 tag，交给面板提示；真正的更新由 Orca 自己完成
   // （orca plugin update / 重装）。没有新增能力，批准清单里的权限一项不变。
-  // The panel's periodic check sends no input, so the params default to empty.
-  orca.panels.handle('plugin.updateCheck', async ({ force, dismiss }: { force?: boolean; dismiss?: string } = {}) => {
+  // A periodic check sends no input, and Orca hands the handler `null` for that, so the params
+  // are read off a fallback rather than destructured (`= {}` would not catch null).
+  orca.panels.handle('plugin.updateCheck', async (params) => {
+    const { force, dismiss } = params ?? {}
     if (dismiss) {
       await orca.storage.set(K_UPDATE, dismiss)
       return { ok: true }
