@@ -161,6 +161,25 @@ button:disabled {
 .app.canvas-full.side-open .side {
   transform: none;
 }
+/* Update channel banner: floats over the stage top so the grid layout never shifts. */
+.update-bar {
+  position: absolute;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 27;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--orca-popover);
+  color: var(--orca-popover-foreground);
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 6px);
+  padding: 5px 8px 5px 12px;
+  font-size: 12px;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 22%);
+}
+
 .immersive-bar {
   position: absolute;
   top: 10px;

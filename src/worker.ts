@@ -2,6 +2,8 @@
 // action through Orca's own CLI/host surfaces (doc §5: the canvas is a window, not a ledger).
 // The panel asks through orca.panels.handle; events push a rebuilt scene with canvas.changed.
 import { readFile, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { orcaCli, type CliResult } from './cli.ts'
 import { buildScene, createsCycle, type AutomationRow, type BotRow, type GateRow, type HostRow, type PsWorktree } from './scene.ts'
@@ -9,6 +11,7 @@ import type { AuditEntry, CanvasEdge, CanvasGroup, CanvasStatePayload, CanvasTem
 import { STATE_META } from './states.ts'
 
 // ---- storage keys ----
+const K_UPDATE = 'updateSeen'
 const K_LAYOUT = 'layout'
 const K_EDGES = 'edges'
 const K_GROUPS = 'groups'
@@ -35,6 +38,10 @@ const TEMPLATES: CanvasTemplate[] = [
 export type Deps = {
   /** Every mutating CLI call goes through here so tests never touch the real Orca. */
   run: <T>(args: string[], timeoutMs?: number) => Promise<CliResult<T>>
+  /** The update channel's only network call; tests swap it so nothing leaves the process. */
+  fetchJson: (url: string, timeoutMs?: number) => Promise<unknown>
+  /** This install's own version + repository (from the manifest beside the worker code). */
+  ownManifest: () => Promise<OwnManifest | null>
   worktreePs: () => Promise<PsWorktree[] | null>
   botList: () => Promise<BotRow[] | null>
   hostList: () => Promise<HostRow[] | null>
@@ -56,6 +63,21 @@ function realDeps(): Deps {
   const cliOff = () => process.env.ORCA_CANVAS_DISABLE_CLI === '1'
   return {
     run: <T,>(args: string[], timeoutMs?: number) => orcaCli<T>(args, timeoutMs),
+    ownManifest: () => {
+      ownManifestCache ??= findOwnManifest()
+      return ownManifestCache
+    },
+    fetchJson: async (url: string, timeoutMs = 8_000) => {
+      try {
+        const res = await fetch(url, {
+          headers: { accept: 'application/vnd.github+json', 'user-agent': 'orca-agent-canvas' },
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+        return res.ok ? await res.json() : null
+      } catch {
+        return null
+      }
+    },
     worktreePs: async () => {
       if (cliOff()) return []
       const r = await testHooks.deps.run<{ worktrees?: PsWorktree[] }>(['worktree', 'ps'], 20_000)
@@ -112,6 +134,37 @@ function realDeps(): Deps {
 /** Orca's storage, posts and request answers are strict JSON: drop undefined-valued keys. */
 function jsonSafe<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
+}
+
+/** Own manifest, read once: the update channel needs the installed version plus which repository
+ *  to ask, and both come from the folder this worker was loaded from (it never moves at runtime). */
+type OwnManifest = { version: string; tagsApi: string; releasesPage: string }
+let ownManifestCache: Promise<OwnManifest | null> | undefined
+
+async function findOwnManifest(): Promise<OwnManifest | null> {
+  for (let dir = dirname(fileURLToPath(import.meta.url)); ; dir = dirname(dir)) {
+    try {
+      const raw = JSON.parse(await readFile(`${dir}/orca-plugin.json`, 'utf8')) as { version?: unknown; repository?: unknown }
+      const version = typeof raw.version === 'string' ? raw.version : ''
+      const repo = /^https?:\/\/github\.com\/([^/]+\/[^/#?]+?)(?:\.git)?(?:[/?#].*)?$/i.exec(String(raw.repository ?? ''))?.[1]
+      if (version && repo) {
+        return { version, tagsApi: `https://api.github.com/repos/${repo}/tags`, releasesPage: `https://github.com/${repo}/releases` }
+      }
+      return null
+    } catch {
+      if (dirname(dir) === dir) return null
+    }
+  }
+}
+
+/** Numeric semver order over `x.y.z` strings; negative when a < b. */
+function compareSemver(a: string, b: string): number {
+  const x = a.split('.').map(Number)
+  const y = b.split('.').map(Number)
+  for (let i = 0; i < 3; i++) {
+    if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0)
+  }
+  return 0
 }
 
 function errorMessage(error: unknown): string {
@@ -949,6 +1002,40 @@ export default function activate(orca: OrcaWorkerApi): void {
     await audit('project.add', p)
     scheduleRefresh()
     return { ok: true, name }
+  })
+
+  // ---- 更新渠道 ----
+  // 只汇报、不安装：比对已装版本与仓库 tag，交给面板提示；真正的更新由 Orca 自己完成
+  // （orca plugin update / 重装）。没有新增能力，批准清单里的权限一项不变。
+  // The panel's periodic check sends no input, so the params default to empty.
+  orca.panels.handle('plugin.updateCheck', async ({ force, dismiss }: { force?: boolean; dismiss?: string } = {}) => {
+    if (dismiss) {
+      await orca.storage.set(K_UPDATE, dismiss)
+      return { ok: true }
+    }
+    const channel = String((await orca.settings.get()).updateChannel ?? 'stable')
+    if (channel === 'off') return { ok: true, channel, latest: null }
+    const own = await testHooks.deps.ownManifest()
+    if (!own) return { ok: false, channel, reason: '读不到本插件的版本与仓库' }
+    const seen = await orca.storage.get(K_UPDATE)
+    const raw = await testHooks.deps.fetchJson(own.tagsApi)
+    if (!Array.isArray(raw)) return { ok: false, channel, current: own.version, reason: '更新源不可达' }
+    const tags = raw as { name?: unknown }[]
+    const [maj, min] = own.version.split('.').map(Number)
+    // 稳定渠道只收同主同次的补丁版；体验渠道收同主版的任意更新。
+    const wanted = tags
+      .map((t) => (typeof t?.name === 'string' ? t.name.replace(/^v/, '') : ''))
+      .filter((v) => /^\d+\.\d+\.\d+$/.test(v))
+      .filter((v) => {
+        const [a, b] = v.split('.').map(Number)
+        return channel === 'beta' ? a === maj : a === maj && b === min
+      })
+      .filter((v) => compareSemver(v, own.version) > 0)
+      .sort(compareSemver)
+    const latest = wanted.length ? wanted[wanted.length - 1] : null
+    if (!latest || (!force && seen === latest)) return { ok: true, channel, current: own.version, latest: null }
+    const key = `${new URL(own.tagsApi).pathname.split('/').filter(Boolean)[1]}.agent-canvas`
+    return { ok: true, channel, current: own.version, latest, url: own.releasesPage, command: `orca plugin update ${key}` }
   })
 
   // A bot's own files are the source of truth for duty and memory (doc §3: no second ledger).

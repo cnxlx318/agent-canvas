@@ -14,6 +14,8 @@ function host() {
 function fixture() {
   main.testHooks.deps = {
     run: async () => ({ ok: false, code: 'cli_missing', message: 'mock: 无 CLI' }),
+    fetchJson: async () => null,
+    ownManifest: async () => ({ version: '0.1.0', tagsApi: 'https://api.github.com/repos/x/agent-canvas/tags', releasesPage: 'https://github.com/x/agent-canvas/releases' }),
     worktreePs: async () => [
       {
         worktreeId: 'wt-1',
@@ -121,9 +123,52 @@ test('bot creation goes through Orca and shows a pending offer until it exists',
   await worker.deactivate()
 })
 
+test('the update channel reports a newer patch tag and stays silent once dismissed', async () => {
+  fixture()
+  main.testHooks.deps.fetchJson = async () => [{ name: 'v0.1.3' }, { name: 'v0.2.0' }, { name: 'not-a-version' }]
+  const worker = await mountWorker(main, { host: host() })
+  const found = await worker.request('plugin.updateCheck', { force: true })
+  // Stable channel on 0.1.0: only same-major-minor patches count, so 0.2.0 is held back.
+  assert.equal(found.latest, '0.1.3')
+  assert.equal(found.current, '0.1.0')
+  assert.equal(found.command, 'orca plugin update x.agent-canvas')
+  assert.equal(found.url, 'https://github.com/x/agent-canvas/releases')
+
+  await worker.request('plugin.updateCheck', { dismiss: '0.1.3' })
+  const muted = await worker.request('plugin.updateCheck')
+  assert.equal(muted.latest, null)
+  // A force check ignores the dismissal, which is what the refresh button does.
+  assert.equal((await worker.request('plugin.updateCheck', { force: true })).latest, '0.1.3')
+  await worker.deactivate()
+})
+
+test('the update channel follows its channel setting and network failures', async () => {
+  fixture()
+  main.testHooks.deps.fetchJson = async () => [{ name: 'v0.2.0' }]
+  const beta = await mountWorker(main, { host: mockHost({ storage: {}, settings: { updateChannel: 'beta' } }) })
+  assert.equal((await beta.request('plugin.updateCheck')).latest, '0.2.0')
+  await beta.deactivate()
+
+  const off = await mountWorker(main, { host: mockHost({ storage: {}, settings: { updateChannel: 'off' } }) })
+  const offResult = await off.request('plugin.updateCheck')
+  assert.equal(offResult.latest, null)
+  assert.equal(offResult.ok, true)
+  await off.deactivate()
+
+  // Unreachable update source is a soft failure: nothing to show, no throw.
+  main.testHooks.deps.fetchJson = async () => null
+  const offline = await mountWorker(main, { host: host() })
+  const failed = await offline.request('plugin.updateCheck')
+  assert.equal(failed.ok, false)
+  assert.equal(failed.latest, undefined)
+  await offline.deactivate()
+})
+
 test('a gate lands in the inbox even when no node matches', async () => {
   main.testHooks.deps = {
     run: async () => ({ ok: false, code: 'cli_missing', message: 'mock: 无 CLI' }),
+    fetchJson: async () => null,
+    ownManifest: async () => ({ version: '0.1.0', tagsApi: 'https://api.github.com/repos/x/agent-canvas/tags', releasesPage: 'https://github.com/x/agent-canvas/releases' }),
     worktreePs: async () => [{ worktreeId: 'wt-1', hostId: 'local', displayName: '甲', agents: [] }],
     botList: async () => [],
     hostList: async () => [{ id: 'local', name: '本机', kind: 'local', connected: true }],

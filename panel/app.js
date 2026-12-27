@@ -182,6 +182,7 @@ $('btnRefresh').addEventListener('click', async () => {
   $('btnRefresh').disabled = true
   await refresh()
   await loadTemplates()
+  void checkUpdate(true)
   $('btnRefresh').disabled = false
 })
 $('btnHelp').addEventListener('click', showHelp)
@@ -685,6 +686,32 @@ function autoLayout() {
   fitView()
 }
 
+// ---------- update channel ----------
+// The worker compares the installed version with the repository's tags; this only shows what
+// it found and links out. Installing stays Orca's job (`orca plugin update`), never ours.
+let updateCheckedAt = 0
+async function checkUpdate(force = false) {
+  if (!force && Date.now() - updateCheckedAt < 30 * 60_000) return
+  updateCheckedAt = Date.now()
+  const info = await ask('plugin.updateCheck', force ? { force: true } : undefined)
+  if (!info?.latest) {
+    $('updateBar').hidden = true
+    return
+  }
+  $('updateText').textContent = view.t('updateFound', info.latest)
+  $('updateBar').title = `${info.current} → ${info.latest}\n${info.command ?? ''}`
+  $('updateOpen').textContent = view.t('updateOpen')
+  $('updateLater').textContent = view.t('updateLater')
+  $('updateOpen').onclick = () => {
+    if (info.url) void orca.shell?.openExternal(info.url)
+  }
+  $('updateLater').onclick = async () => {
+    $('updateBar').hidden = true
+    await ask('plugin.updateCheck', { dismiss: info.latest })
+  }
+  $('updateBar').hidden = false
+}
+
 // ---------- boot ----------
 async function boot() {
   if (ui.booted) return
@@ -698,10 +725,15 @@ async function boot() {
   await loadTemplates()
   if (live.order.length > 0) fitView()
   applySideState()
+  // Update channel: one check at boot, then throttled inside the same slow heartbeat.
+  void checkUpdate()
   // Orca pushes canvas.changed on every live change; keep a slow heartbeat only as a
   // backstop for host reconnections — never a fast poll that would flicker (doc §7).
   setInterval(() => {
-    if (document.visibilityState !== 'hidden') void refresh()
+    if (document.visibilityState !== 'hidden') {
+      void refresh()
+      void checkUpdate()
+    }
   }, 45_000)
 }
 boot().catch((error) => {

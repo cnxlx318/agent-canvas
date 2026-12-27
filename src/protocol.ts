@@ -83,6 +83,20 @@ declare module 'orca' {
     'node.log': { input: { nodeId: string; maxLines?: number }; output: { lines: string[]; reason?: string } }
     /** Register an existing folder as an Orca project (`orca repo add --path`). */
     'project.add': { input: { path: string }; output: { ok: boolean; name?: string; reason?: string } }
+    /** Update channel: compare this install's manifest version with the repository's tags.
+     *  The worker only reports (never installs); `dismiss` mutes one version until a newer one. */
+    'plugin.updateCheck': {
+      input: { force?: boolean; dismiss?: string }
+      output: {
+        ok: boolean
+        current?: string
+        latest?: string | null
+        channel?: string
+        url?: string | null
+        command?: string | null
+        reason?: string
+      }
+    }
     /** Read/rewrite a bot's own SOUL.md or MEMORY.md (doc P1-10: edit in Orca's own files,
      *  with the diff previewed in the panel before the write lands). */
     'bot.file': {
