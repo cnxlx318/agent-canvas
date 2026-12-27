@@ -1,6 +1,7 @@
 // The plugin worker: aggregates live Orca data into the canvas scene and runs every canvas
 // action through Orca's own CLI/host surfaces (doc §5: the canvas is a window, not a ledger).
 // The panel asks through orca.panels.handle; events push a rebuilt scene with canvas.changed.
+import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,6 +26,11 @@ const K_DRAFTS = 'drafts'
 const K_HIDDEN = 'hidden'
 const K_USER_TPLS = 'userTemplates'
 const K_ROUTING = 'routing'
+/** Board file the full-page canvas opens: same shape as `templates/empty.agentcanvas` (asserted
+ *  by a test). It only opens the editor tab — layout/edges still live in this worker's storage. */
+const BOARD_FILE_TEXT = '{\n  "kind": "orca-agent-canvas-board",\n  "version": 1,\n  "layout": {},\n  "views": {},\n  "edges": [],\n  "groups": []\n}\n'
+const BOARD_EXT = '.agentcanvas'
+const BOARD_NAME = 'canvas.agentcanvas'
 
 // Templates (doc §3): preset bot roles. Drop-in prefills the create form and carries a
 // checklist the person ticks as work proceeds — never a fake progress bar (doc §9).
@@ -459,6 +465,53 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.commands.register('agent-canvas.refresh', async () => {
     const payload = await refresh(true)
     return `无限画布：${payload.snapshot.nodes.length} 个节点，${payload.snapshot.todos.length} 项待办（第 ${refreshCount} 次刷新）`
+  })
+
+  /** Full-page canvas: `.agentcanvas` is claimed by this plugin's custom editor, so opening one
+   *  of these files in Orca's editor area IS the full-page canvas — Orca's own feature, no
+   *  patched host. The file is only the entry: nodes/layout/edges keep living in this worker's
+   *  storage, so the sidebar panel and the tab show the same board. */
+  async function openBoardFile(): Promise<{ ok: boolean; path?: string; created?: boolean; reason?: string }> {
+    // A workspace has to host the file: `editor.open` opens a workspace file, and it wants the
+    // focused one. `readContext` gives only the id, so the folder comes from `workspace.list`.
+    const list = await orca.host.call('workspace.list').catch(() => null)
+    const workspaces = list?.workspaces ?? []
+    const focused = await orca.host.call('workspace.readContext').catch(() => null)
+    const picked =
+      (focused?.workspaceId ? workspaces.find((w) => w.id === focused.workspaceId) : undefined) ??
+      workspaces.find((w) => w.path)
+    if (!picked?.path) {
+      return { ok: false, reason: '还没有打开的工作区：先在 Orca 里打开一个项目，再试' }
+    }
+    const root = picked.path.replace(/[\\/]+$/, '')
+    const file = `${root}/${BOARD_NAME}`
+    let created = false
+    if (!existsSync(file)) {
+      try {
+        await writeFile(file, BOARD_FILE_TEXT, 'utf8')
+        created = true
+      } catch (error) {
+        return { ok: false, reason: `无法在工作区创建 ${BOARD_NAME}：${errorMessage(error)}` }
+      }
+    }
+    try {
+      // Orca validates this path as relative to and inside the workspace, so it gets the name —
+      // the file is written at the workspace root for exactly that reason.
+      await orca.host.call('editor.open', { workspaceId: picked.id, path: BOARD_NAME })
+    } catch (error) {
+      return { ok: false, reason: errorMessage(error) }
+    }
+    return { ok: true, path: file, created }
+  }
+
+  // The one-key full-page entry: the command palette and its chord both land here, so an install
+  // from the marketplace gets full-page canvas without a patched host.
+  orca.commands.register('agent-canvas.openPage', async () => {
+    const answer = await openBoardFile()
+    if (!answer.ok) return `无限画布：无法打开整页画布 —— ${answer.reason ?? '未知原因'}`
+    return answer.created
+      ? `无限画布：已在编辑区打开整页画布，并新建入口文件 ${BOARD_NAME}`
+      : '无限画布：已在编辑区打开整页画布'
   })
 
   // ---- panel request handlers ----
@@ -1086,6 +1139,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   // pointed at the left sidebar and asked for it gone. Left only — `toggle` flips whatever
   // state a sidebar is in, so touching one they had already closed would open it instead.
   const CHROME_TOGGLES = ['sidebar.left.toggle'] as const
+  orca.panels.handle('canvas.openBoard', () => openBoardFile())
+
   orca.panels.handle('canvas.chrome', async ({ hide }) => {
     if (hide) {
       if (hiddenChrome.length > 0) return { ok: true } as const

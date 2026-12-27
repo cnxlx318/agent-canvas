@@ -24,6 +24,7 @@ export function applyI18n() {
   $('btnNew').textContent = `＋ ${view.t('create')}`
   $('btnRefresh').title = `${view.t('refresh')} F5`
   $('btnHelp').title = `${view.t('help')} ?`
+  $('btnPage').title = view.t('openPage')
   $('btnMax').title = view.t('maximize')
   const fullOn = document.getElementById('app')?.classList.contains('canvas-full')
   $('btnFull').title = view.t(fullOn ? 'exitFullscreen' : 'fullscreen')

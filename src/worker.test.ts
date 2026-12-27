@@ -1,8 +1,23 @@
 // The worker's activate() runs against a mock host with fixture data: the scene must come out
 // right without ever touching the real Orca (deps are swapped through testHooks).
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+
 import * as main from './worker.ts'
 import type { CanvasStatePayload } from './model.ts'
+
+/** A workspace mock: one worktree rooted at `path`, nothing focused. */
+function workspacesAt(path: string) {
+  return {
+    'workspace.readContext': null,
+    'workspace.list': {
+      workspaces: [{ id: 'wt-1', kind: 'worktree' as const, name: 'demo', path, branch: 'main', hostId: 'local' }],
+      truncated: false,
+    },
+  }
+}
 
 function host() {
   return mockHost({
@@ -293,4 +308,79 @@ test('user templates save and delete; builtin ones refuse deletion', async () =>
   const after = await worker.request('canvas.templates')
   assert.ok(!after.templates.some((t) => t.id === tplId))
   await worker.deactivate()
+})
+
+// ---------- full-page canvas entry ----------
+test('the full-page entry writes the board file into the workspace and opens it', async () => {
+  fixture()
+  const dir = mkdtempSync(join(tmpdir(), 'canvas-board-'))
+  try {
+    const worker = await mountWorker(main, {
+      host: mockHost({ results: { ...workspacesAt(dir), 'editor.open': { opened: true } } }),
+    })
+    const r = await worker.request('canvas.openBoard', {})
+    assert.equal(r.ok, true)
+    assert.equal(r.created, true, 'a fresh workspace gets its own entry file')
+    // The file must be valid for the custom editor: same shape as the packaged template.
+    const written = JSON.parse(readFileSync(join(dir, 'canvas.agentcanvas'), 'utf8'))
+    const template = JSON.parse(readFileSync(new URL('../templates/empty.agentcanvas', import.meta.url), 'utf8'))
+    assert.deepEqual(written, template, 'the entry file matches templates/empty.agentcanvas')
+    // Orca only accepts a path relative to and inside the workspace (absolute paths are refused),
+    // so the workspace-root filename is what has to be sent.
+    const opened = worker.host.callsOf('editor.open') as { workspaceId: string; path: string }[]
+    assert.equal(opened.length, 1)
+    assert.equal(opened[0]?.workspaceId, 'wt-1')
+    assert.equal(opened[0]?.path, 'canvas.agentcanvas')
+
+    // Second press reuses the file: the canvas data lives in storage, not this file.
+    const again = await worker.request('canvas.openBoard', {})
+    assert.equal(again.ok, true)
+    assert.equal(again.created, false, 'the entry file is not rewritten on every press')
+    assert.equal((worker.host.callsOf('editor.open') as unknown[]).length, 2)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the full-page entry says so when no workspace is open, and survives a refused open', async () => {
+  fixture()
+  const noWorkspace = await mountWorker(main, {
+    host: mockHost({ results: { 'workspace.readContext': null, 'workspace.list': { workspaces: [], truncated: false } } }),
+  })
+  const empty = await noWorkspace.request('canvas.openBoard', {})
+  assert.equal(empty.ok, false)
+  assert.match(String(empty.reason), /工作区|workspace/)
+  assert.equal(noWorkspace.host.callsOf('editor.open').length, 0)
+  await noWorkspace.deactivate()
+
+  // Orca rejecting the open must not throw into the panel: the reason comes back instead.
+  const dir = mkdtempSync(join(tmpdir(), 'canvas-board-'))
+  try {
+    const refused = await mountWorker(main, {
+      host: mockHost({ results: workspacesAt(dir) }),
+    })
+    const r = await refused.request('canvas.openBoard', {})
+    assert.equal(r.ok, false, 'an unmocked editor.open is refused; the handler reports it')
+    assert.ok(String(r.reason).length > 0)
+    await refused.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the openPage command answers with a human line, not a payload', async () => {
+  fixture()
+  const dir = mkdtempSync(join(tmpdir(), 'canvas-board-'))
+  try {
+    const worker = await mountWorker(main, {
+      host: mockHost({ results: { ...workspacesAt(dir), 'editor.open': { opened: true } } }),
+    })
+    const line = await worker.command('agent-canvas.openPage')
+    assert.equal(typeof line, 'string')
+    assert.match(String(line), /整页画布/)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

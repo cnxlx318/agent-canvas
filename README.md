@@ -85,7 +85,8 @@ panel/               零构建的原生 ES 模块面板（state/render/ui/app + 
 - LOD：`scale<0.55` 只见色块与名称；`0.55-0.85` 加状态图标与徽标；`>0.85` 显示概要/链接/快捷按钮
 - 撤销/重做（`Ctrl+Z` / `Ctrl+Y`）覆盖移动、连线、分组、模板落布
 - `prefers-reduced-motion`：关闭全部过渡与流光动画
-- 快捷键：`N` 新建、`Delete` 删除选中连线、`Ctrl+A` 全选、`Enter` 聚焦详情、`L` 自动排布、
+- 全局快捷键（Orca 命令面板里也搜得到）：`Ctrl+Alt+C` 刷新画布、`Ctrl+Alt+F` 打开整页画布
+- 画布内快捷键：`N` 新建、`Delete` 删除选中连线、`Ctrl+A` 全选、`Enter` 聚焦详情、`L` 自动排布、
   `方向键` 就近选择、`Esc` 逐级取消、`F1/?` 帮助（帮助弹层内可查全表）
 - 首次进入（0 节点）显示三步引导：创建 Bot → 建立依赖 → 处理待办
 - 键盘可达：画布 `role="application"`，方向键选节点、Enter 开抽屉，所有控件有 aria-label
@@ -120,12 +121,17 @@ guest 执行 `document.exitFullscreen()`——这是有意设计，插件帧拿�
 
 | 方式 | 怎么打开 | 宽度 |
 | --- | --- | --- |
-| **整页编辑器**（官方能力，市场安装即可用） | 项目里 `+ 新建 → 新建无限画布看板`（生成 `.agentcanvas` 文件），或双击任意 `.agentcanvas` 文件；它在 Orca 主编辑区开一个标签页 | 主编辑区全宽 |
+| **整页画布**（推荐） | 面板工具栏的 `🗖`，或 `Ctrl+Alt+F`，或命令面板「无限画布：在编辑区打开整页画布」；也可以双击任意 `.agentcanvas` 文件 | 主编辑区全宽 |
 | 右侧栏面板 | 导航栏「插件」页唤出的插件面板 | 侧栏宽度 |
+
+一键那三个入口都走同一条官方链路：worker 在当前工作区根写一个 `canvas.agentcanvas`（已存在就不重写），
+再调宿主 `editor.open` 把它开成编辑器标签——`.agentcanvas` 被本插件的 custom editor 认领，所以
+**开这个文件就是整页画布**，不需要改 Orca 的包。`editor.open` 的 `path` 由 Orca 校验为"工作区内相对
+路径"（绝对路径、`..`、盘符都会被拒），所以文件固定写在根目录、只送文件名。
 
 `.agentcanvas` 是空壳 JSON（`kind: orca-agent-canvas-board`），只负责"开一个整页画布标签"：
 节点、布局、连线仍由 worker 从 Orca 真实数据构建、存进插件自己的 storage，因此**两个入口看到的是
-同一张画布**，文件可以随项目仓库提交、多人共用同一个入口。这样拿到整页宽度不需要改 Orca 的包。
+同一张画布**，文件可以随项目仓库提交、多人共用同一个入口。
 
 导航栏那个一键按钮仍然需要 `canvas-installer`：`contributes` 是 `.strict()` schema，可声明项只有
 `panels / commands / keybindings / statusBarItems / settings / events / hooks / customEditors /
@@ -135,7 +141,13 @@ customize/more/…`），可见性、设置键、点击动作三张表都写死�
 13 个动作）里也没有整窗全屏或把面板弹成独立窗口的动作——`popout` 只服务实验性的 Agent 看板。
 所以导航栏按钮只能改 Orca 自己的包（需退出 Orca 后运行，卸载即反向改名；Orca 自更新会覆盖）。
 
+清单还声明了 `newFiles`（`新建无限画布看板`），Orca 会把它列进「+ 新建」菜单与命令面板；本机实测
+`readNewFileTemplate` 能取到模板内容（菜单项本身依赖 Orca 的 Projects 视图，未逐一截图确认）。
+
 验证（本机全部实测）：
+- 一键整页：面板点 `🗖` → 无报错 → 工作区根出现 `canvas.agentcanvas` → 编辑区出现同名标签与
+  插件帧（1249×938），帧内 `requestAnimationFrame` 正常、画布 29481 个非空像素（真绘制出节点）。
+  第二次按不再重写文件（`created:false`），只重开标签。
 - `canvas.chrome` 经 `orca plugin dev request` 触发隐藏/还原均 `ok:true`；对隐藏前后的
   窗口截图做像素带对比，x=48..608 变化、画布内容整体左移约 250px——左侧栏确实消失。
 - 面板自检走真实按钮路径：`requestFullscreen` 抛出 `Permissions check failed` 后画布尺寸

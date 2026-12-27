@@ -3,9 +3,11 @@
   "manifestVersion": 2,
   "id": "agent-canvas",
   "name": "无限画布",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "节点式无限画布：Bot 任务的创建、依赖编排、运行状态观察与待办就地处理，支持全屏。",
-  "author": { "name": "cnxlx318" },
+  "author": {
+    "name": "cnxlx318"
+  },
   "license": "MIT",
   "homepage": "https://github.com/cnxlx318/agent-canvas",
   "repository": "https://github.com/cnxlx318/agent-canvas",
@@ -46,7 +48,9 @@
       {
         "id": "canvas-page",
         "title": "无限画布",
-        "extensions": [".agentcanvas"],
+        "extensions": [
+          ".agentcanvas"
+        ],
         "entry": "panel/index.html",
         "priority": "default",
         "frame": "isolated"
@@ -64,15 +68,33 @@
       {
         "id": "agent-canvas.refresh",
         "title": "无限画布：刷新画布状态"
+      },
+      {
+        "id": "agent-canvas.openPage",
+        "title": "无限画布：在编辑区打开整页画布"
       }
     ],
     "keybindings": [
       {
         "command": "agent-canvas.refresh",
         "key": "Mod+Alt+C"
+      },
+      {
+        "command": "agent-canvas.openPage",
+        "key": "Mod+Alt+F"
       }
     ],
-    "events": [{ "on": "agent.status.changed" }, { "on": "workspace.created" }, { "on": "workspace.removed" }],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
     "statusBarItems": [
       {
         "id": "attention",
@@ -96,21 +118,49 @@
         "description": "画布顶部提示新版的依据：按本仓库的 tag 比对当前版本。更新本身由 Orca 完成（orca plugin update），插件不会自行安装。",
         "type": "string",
         "default": "stable",
-        "enum": ["stable", "beta", "off"],
-        "enumLabels": ["稳定（仅同次版本补丁）", "体验（同主版全部更新）", "关闭"]
+        "enum": [
+          "stable",
+          "beta",
+          "off"
+        ],
+        "enumLabels": [
+          "稳定（仅同次版本补丁）",
+          "体验（同主版全部更新）",
+          "关闭"
+        ]
       }
     ]
   },
   "capabilities": [
-    { "kind": "workspace:read" },
-    { "kind": "workspace:write" },
-    { "kind": "agent:read" },
-    { "kind": "agent:launch" },
-    { "kind": "terminal:read" },
-    { "kind": "automation:read" },
-    { "kind": "automation:write" },
-    { "kind": "notifications:show" },
-    { "kind": "storage:own" },
-    { "kind": "settings:own" }
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
+    },
+    {
+      "kind": "terminal:read"
+    },
+    {
+      "kind": "automation:read"
+    },
+    {
+      "kind": "automation:write"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
   ]
 }

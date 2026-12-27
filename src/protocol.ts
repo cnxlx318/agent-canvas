@@ -33,6 +33,9 @@ declare module 'orca' {
      * a sidebar the person opened by hand mid-fullscreen is left alone on the way back.
      */
     'canvas.chrome': { input: { hide: boolean }; output: { ok: boolean; reason?: string } }
+    /** Open (creating it if needed) a `.agentcanvas` board file in Orca's editor area: the
+     *  full-page canvas. */
+    'canvas.openBoard': { input: Record<string, never>; output: { ok: boolean; path?: string; created?: boolean; reason?: string } }
     /** Save a manual dependency edge; the worker re-validates direction and cycles. */
     'canvas.edgeAdd': { input: { from: string; to: string; label?: string }; output: { ok: boolean; reason?: string } }
     'canvas.edgeDelete': { input: { id: string }; output: { ok: boolean } }

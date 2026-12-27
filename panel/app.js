@@ -210,19 +210,33 @@ $('btnSide').addEventListener('click', () => {
 })
 
 // ---------- page mode: the canvas owns the whole window ----------
-// Orca gives the frame no mount-placement signal; the full-page host (patched app-rail
-// destination) mounts it at window width, while the right-sidebar panel stays far narrower.
-// ≥ 70% of the screen means the whole window: in-frame maximize (⤢) and canvas fullscreen (⛶)
-// only shrink chrome that is already gone, so hide both. Esc (the host's) leaves for Orca.
+// Orca gives the frame no mount-placement signal: neither `orca.document` (present on panel
+// mounts too) nor the plugin page's own full-width layout can tell the mounts apart. So the
+// width test stays the only heuristic — the full-page host mounts it at window width, while the
+// right-sidebar panel stays far narrower. In-frame maximize (⤢) and canvas fullscreen (⛶) only
+// shrink chrome that is already gone there, so hide both. Esc (the host's) leaves for Orca.
 const isPageFull = () => window.innerWidth >= Math.max(900, (window.screen?.width || 1920) * 0.7)
 function applyPageMode() {
-  $('btnMax').hidden = isPageFull()
-  if (isPageFull()) $('btnFull').hidden = true
+  const full = isPageFull()
+  $('btnMax').hidden = full
+  if (full) $('btnFull').hidden = true
 }
 window.addEventListener('resize', applyPageMode)
 applyPageMode()
 
 // ---------- maximize (in-frame) + fullscreen (window) ----------
+// One key to full page: the worker writes `.agentcanvas` into a workspace and calls host
+// `editor.open`, so the marketplace install gets the editor-tab canvas with no patched host.
+$('btnPage').addEventListener('click', async () => {
+  $('btnPage').disabled = true
+  try {
+    const r = await ask('canvas.openBoard', {})
+    if (r && r.ok === false) toast(String(r.reason ?? ''), true)
+  } finally {
+    $('btnPage').disabled = false
+  }
+})
+
 $('btnMax').addEventListener('click', () => {
   app.classList.toggle('maximized')
   $('side').hidden = false
