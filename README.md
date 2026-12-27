@@ -105,10 +105,25 @@ guest 执行 `document.exitFullscreen()`——这是有意设计，插件帧拿�
    （☰ 唤出待办 / ✕ 或 `Esc` 退出并还原侧栏）。
 3. 再试一次真正的 `requestFullscreen()`，350ms 后**实测面板尺寸是否真的变大**：
    变大了才保持真全屏；被拒绝或没变大就退出那个假的全屏状态，toast 说明
-   "Orca 不让插件面板独占屏幕：已收起左侧栏并把画布铺满面板；整窗全屏请用 F11"。
+   "Orca 不让插件面板独占屏幕：已收起左侧栏并把画布铺满面板"。
 
-绝不伪造全屏：只在尺寸真的变了才声称进入了真全屏。窗口本身的全屏交给 Orca 自己的
-`视图 → 切换全屏`（F11，面板故意不抢这个键）。`⤢` 是独立的"面板最大化"（填满所在视图）。
+绝不伪造全屏：只在尺寸真的变了才声称进入了真全屏。插件帧被注入
+`disableHtmlFullscreenWindowResize=true`（`browser-guest-web-preferences` chunk），帧内
+`requestFullscreen()` 会抛 `Permissions check failed`；而**窗口本身**的全屏是 Orca 主进程的能力
+（窗口菜单 role `togglefullscreen`，Windows 默认 accelerator 为 F11，菜单栏 `autoHideMenuBar`，
+按 Alt 可唤出）。所以真全屏走 Orca 自己的菜单/F11，面板故意不抢这个键。
+`⤢` 是独立的"面板最大化"（填满所在视图）。
+
+## 导航栏整页入口为什么需要安装包
+
+Orca 的插件清单 `contributes` 是 `.strict()` schema，可声明项只有
+`panels / commands / keybindings / statusBarItems / settings / events / hooks / customEditors /
+fonts / newFiles / vmRecipes`，**没有导航栏目的地**；导航栏本身是 Orca 渲染包内的封闭枚举
+（`workspaces/activity/tasks/automations/artifacts/skills/plugins/mobile/customize/more/…`），
+可见性、设置键、点击动作三张表都写死在包里。所以**无论市场安装还是开发加载，插件都往导航栏
+加不了按钮**，也拿不到整窗全屏：宿主动作表（`commands.run`）只有 `sidebar.*.toggle` 一类，
+`popout` 只服务实验性的 Agent 看板。要那个按钮只能改 Orca 自己的包（`canvas-installer`，
+需退出 Orca 后运行，卸载即反向改名）。
 
 验证（本机全部实测）：
 - `canvas.chrome` 经 `orca plugin dev request` 触发隐藏/还原均 `ok:true`；对隐藏前后的

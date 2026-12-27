@@ -377,8 +377,8 @@ window.addEventListener('keydown', (event) => {
     event.preventDefault()
     return showHelp()
   }
-  // F11 is left to Orca's own window-fullscreen menu accelerator; the panel must not steal
-  // it (the toast tells the person to press F11 for the window — stealing it would lie).
+  // Orca has no window-fullscreen accelerator of its own (no setFullScreen in the main
+  // process), so no F11 handling is added here either: a plugin frame cannot own the screen.
   if (mod && event.shiftKey && (event.key === 'F' || event.key === 'f')) {
     event.preventDefault()
     return void toggleFullscreen()

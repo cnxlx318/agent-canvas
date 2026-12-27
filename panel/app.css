@@ -136,9 +136,9 @@ button:disabled {
   z-index: 50;
   background: var(--orca-background);
 }
-/* Canvas fullscreen (doc: 画布必须支持全屏). Orca forbids a plugin frame from resizing the
-   window, so this is the honest version: the canvas takes the whole panel and Orca's own
-   toolbar chrome steps out of the way. The window can be made fullscreen with F11. */
+/* Canvas fullscreen (doc: 画布必须支持全屏). Orca injects disableHtmlFullscreenWindowResize
+   into every plugin frame and has no window-fullscreen accelerator, so this is the honest
+   version: the canvas takes the whole panel and Orca's own chrome steps out of the way. */
 .app.canvas-full {
   grid-template-columns: 1fr;
   grid-template-rows: 1fr;
