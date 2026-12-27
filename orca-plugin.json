@@ -77,7 +77,7 @@
     "keybindings": [
       {
         "command": "agent-canvas.refresh",
-        "key": "Mod+Alt+C"
+        "key": "Mod+Alt+J"
       },
       {
         "command": "agent-canvas.openPage",

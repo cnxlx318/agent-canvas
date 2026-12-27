@@ -85,7 +85,9 @@ panel/               零构建的原生 ES 模块面板（state/render/ui/app + 
 - LOD：`scale<0.55` 只见色块与名称；`0.55-0.85` 加状态图标与徽标；`>0.85` 显示概要/链接/快捷按钮
 - 撤销/重做（`Ctrl+Z` / `Ctrl+Y`）覆盖移动、连线、分组、模板落布
 - `prefers-reduced-motion`：关闭全部过渡与流光动画
-- 全局快捷键（Orca 命令面板里也搜得到）：`Ctrl+Alt+C` 刷新画布、`Ctrl+Alt+F` 打开整页画布
+- 全局快捷键（Orca 命令面板里也搜得到）：`Ctrl+Alt+J` 刷新画布、`Ctrl+Alt+F` 打开整页画布。
+  两把键都刻意避开 Orca 内置键位：`Ctrl+Alt+C` 在 Windows/macOS 是内置「Copy Context」，
+  `Ctrl+Alt+F` 只在 macOS 用于 Replace，所以 Windows/Linux 上归本插件。
 - 画布内快捷键：`N` 新建、`Delete` 删除选中连线、`Ctrl+A` 全选、`Enter` 聚焦详情、`L` 自动排布、
   `方向键` 就近选择、`Esc` 逐级取消、`F1/?` 帮助（帮助弹层内可查全表）
 - 首次进入（0 节点）显示三步引导：创建 Bot → 建立依赖 → 处理待办
