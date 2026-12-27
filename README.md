@@ -85,9 +85,10 @@ panel/               零构建的原生 ES 模块面板（state/render/ui/app + 
 - LOD：`scale<0.55` 只见色块与名称；`0.55-0.85` 加状态图标与徽标；`>0.85` 显示概要/链接/快捷按钮
 - 撤销/重做（`Ctrl+Z` / `Ctrl+Y`）覆盖移动、连线、分组、模板落布
 - `prefers-reduced-motion`：关闭全部过渡与流光动画
-- 全局快捷键（Orca 命令面板里也搜得到）：`Ctrl+Alt+J` 刷新画布、`Ctrl+Alt+F` 打开整页画布。
-  两把键都刻意避开 Orca 内置键位：`Ctrl+Alt+C` 在 Windows/macOS 是内置「Copy Context」，
-  `Ctrl+Alt+F` 只在 macOS 用于 Replace，所以 Windows/Linux 上归本插件。
+- 全局快捷键：`Ctrl+Alt+J` 刷新画布、`Ctrl+Alt+F` 打开整页画布（Orca 设置里的快捷键面板可改）。
+  两把键都刻意避开 Orca 内置键位：`Ctrl+Alt+C` 在 Windows/macOS 是内置「Copy Context」，实测按它
+  只会触发内置命令，所以刷新键换成了未占用的 `Ctrl+Alt+J`；`Ctrl+Alt+F` 只在 macOS 用于 Replace，
+  Windows/Linux 上归本插件。
 - 画布内快捷键：`N` 新建、`Delete` 删除选中连线、`Ctrl+A` 全选、`Enter` 聚焦详情、`L` 自动排布、
   `方向键` 就近选择、`Esc` 逐级取消、`F1/?` 帮助（帮助弹层内可查全表）
 - 首次进入（0 节点）显示三步引导：创建 Bot → 建立依赖 → 处理待办
@@ -143,13 +144,18 @@ customize/more/…`），可见性、设置键、点击动作三张表都写死�
 13 个动作）里也没有整窗全屏或把面板弹成独立窗口的动作——`popout` 只服务实验性的 Agent 看板。
 所以导航栏按钮只能改 Orca 自己的包（需退出 Orca 后运行，卸载即反向改名；Orca 自更新会覆盖）。
 
-清单还声明了 `newFiles`（`新建无限画布看板`），Orca 会把它列进「+ 新建」菜单与命令面板；本机实测
-`readNewFileTemplate` 能取到模板内容（菜单项本身依赖 Orca 的 Projects 视图，未逐一截图确认）。
+清单还声明了 `newFiles`（`新建无限画布看板`）：本机实测宿主侧 `readNewFileTemplate` 能取到我们的模板
+内容、`getInstalledManifest` 回显完整。它出现在 Orca 哪个「+ 新建」入口未逐一截图确认（Bots 旁的那个
+「+」菜单里没有，它属于项目/资源管理器视图）。日常用上面三个一键入口即可，不依赖这一项。
 
 验证（本机全部实测）：
 - 一键整页：面板点 `🗖` → 无报错 → 工作区根出现 `canvas.agentcanvas` → 编辑区出现同名标签与
   插件帧（1249×938），帧内 `requestAnimationFrame` 正常、画布 29481 个非空像素（真绘制出节点）。
   第二次按不再重写文件（`created:false`），只重开标签。
+- 命令入口走宿主真实通道 `window.api.plugins.invokeCommand`：返回"已在编辑区打开整页画布，并新建
+  入口文件 canvas.agentcanvas"，工作区根确实出现该文件、编辑区出现整页标签（1249×938、30347 个
+  非空像素）。快捷键由 Orca 注册（`plugins.list` 回显 `when: global`，`keybindings.get()` 无冲突
+  诊断）；按键本身只在真键盘下生效，CDP 合成按键进不到宿主全局键位层，未据此声称已验证。
 - `canvas.chrome` 经 `orca plugin dev request` 触发隐藏/还原均 `ok:true`；对隐藏前后的
   窗口截图做像素带对比，x=48..608 变化、画布内容整体左移约 250px——左侧栏确实消失。
 - 面板自检走真实按钮路径：`requestFullscreen` 抛出 `Permissions check failed` 后画布尺寸
