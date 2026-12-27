@@ -4,7 +4,11 @@ Orca 插件：把 Bot / 工作区任务铺在一张无限画布上——节点�
 待办是"此刻需要这个人处理"的事项。画布是 Orca 真实数据的观察与操作窗口，不是第二套台账：
 所有创建、审批、回复、连线、编辑都落到 Orca 既有的 Bot / 工作区 / 编排 / 自动化接口上。
 
-- 插件标识：`local.agent-canvas`（开发目录加载，发布者为 `local`）
+- 插件标识：`cnxlx318.agent-canvas`（市场安装）；本地开发目录加载时为 `local.agent-canvas`
+- 安装：Orca → Settings → Plugins → Add plugin → From a Git URL…，填
+  `https://github.com/cnxlx318/agent-canvas#v0.1.0`。社区目录每 30 分钟同步一次带
+  `orca-plugin` 主题的仓库，列出后可直接在插件市场里搜「无限画布」
+- 开发加载：`orca plugin dev load .`，再按提示批准内容指纹
 - 执行方式：`trusted-worker`（worker 在桌面端以当前用户身份运行，经 `orca` CLI + Host API 读写真实数据）
 - 面板：HTML `<canvas>` 面板（`panel/index.html`），隐藏时保留（`whenHidden: keep`）
 

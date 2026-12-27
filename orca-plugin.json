@@ -4,7 +4,7 @@
   "id": "agent-canvas",
   "publisher": "cnxlx318",
   "name": "无限画布",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "节点式无限画布：Bot 任务的创建、依赖编排、运行状态观察与待办就地处理，支持全屏。",
   "author": { "name": "cnxlx318" },
   "license": "MIT",
@@ -14,7 +14,18 @@
     "path": "images/cover.png",
     "alt": "无限画布以节点图展示 Agent 任务：节点带状态色条与待办计数，连线表示依赖，左栏为收件箱与模板"
   },
-  "screenshots": [],
+  "screenshots": [
+    {
+      "path": "images/canvas-full.png",
+      "alt": "无限画布占满整个 Orca 窗口，左上为工具条与筛选，左栏为收件箱、模板与分组",
+      "caption": "整页模式：导航栏进入即占满窗口，Esc 返回"
+    },
+    {
+      "path": "images/create.png",
+      "alt": "新建节点对话框，分段可选择 Bot 任务、Git 任务（工作区）、项目与群聊",
+      "caption": "画布内创建：Bot / Git 任务 / 项目；群聊仅提示去桌面端"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.291"
   },
