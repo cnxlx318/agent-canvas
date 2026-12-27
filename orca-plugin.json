@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "agent-canvas",
   "name": "无限画布",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "节点式无限画布：Bot 任务的创建、依赖编排、运行状态观察与待办就地处理，支持全屏。",
   "author": { "name": "cnxlx318" },
   "license": "MIT",
@@ -40,6 +40,24 @@
         "entry": "panel/index.html",
         "ui": "html",
         "whenHidden": "keep"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "canvas-page",
+        "title": "无限画布",
+        "extensions": [".agentcanvas"],
+        "entry": "panel/index.html",
+        "priority": "default",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "canvas-board",
+        "title": "新建无限画布看板",
+        "extension": ".agentcanvas",
+        "template": "templates/empty.agentcanvas"
       }
     ],
     "commands": [

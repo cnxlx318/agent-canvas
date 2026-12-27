@@ -114,16 +114,26 @@ guest 执行 `document.exitFullscreen()`——这是有意设计，插件帧拿�
 按 Alt 可唤出）。所以真全屏走 Orca 自己的菜单/F11，面板故意不抢这个键。
 `⤢` 是独立的"面板最大化"（填满所在视图）。
 
-## 导航栏整页入口为什么需要安装包
+## 整页画布：官方 custom editor（推荐）与导航栏入口
 
-Orca 的插件清单 `contributes` 是 `.strict()` schema，可声明项只有
+画布有两种挂载方式，功能完全相同（同一份 `panel/index.html`、同一个 worker 通道、同一份数据）：
+
+| 方式 | 怎么打开 | 宽度 |
+| --- | --- | --- |
+| **整页编辑器**（官方能力，市场安装即可用） | 项目里 `+ 新建 → 新建无限画布看板`（生成 `.agentcanvas` 文件），或双击任意 `.agentcanvas` 文件；它在 Orca 主编辑区开一个标签页 | 主编辑区全宽 |
+| 右侧栏面板 | 导航栏「插件」页唤出的插件面板 | 侧栏宽度 |
+
+`.agentcanvas` 是空壳 JSON（`kind: orca-agent-canvas-board`），只负责"开一个整页画布标签"：
+节点、布局、连线仍由 worker 从 Orca 真实数据构建、存进插件自己的 storage，因此**两个入口看到的是
+同一张画布**，文件可以随项目仓库提交、多人共用同一个入口。这样拿到整页宽度不需要改 Orca 的包。
+
+导航栏那个一键按钮仍然需要 `canvas-installer`：`contributes` 是 `.strict()` schema，可声明项只有
 `panels / commands / keybindings / statusBarItems / settings / events / hooks / customEditors /
-fonts / newFiles / vmRecipes`，**没有导航栏目的地**；导航栏本身是 Orca 渲染包内的封闭枚举
-（`workspaces/activity/tasks/automations/artifacts/skills/plugins/mobile/customize/more/…`），
-可见性、设置键、点击动作三张表都写死在包里。所以**无论市场安装还是开发加载，插件都往导航栏
-加不了按钮**，也拿不到整窗全屏：宿主动作表（`commands.run`）只有 `sidebar.*.toggle` 一类，
-`popout` 只服务实验性的 Agent 看板。要那个按钮只能改 Orca 自己的包（`canvas-installer`，
-需退出 Orca 后运行，卸载即反向改名）。
+fonts / newFiles / vmRecipes / mcpServers / themes…`，**没有导航栏目的地**；导航栏本身是 Orca
+渲染包内的封闭枚举（`workspaces/activity/tasks/automations/artifacts/skills/plugins/mobile/
+customize/more/…`），可见性、设置键、点击动作三张表都写死在包里。宿主动作表（`commands.run`，
+13 个动作）里也没有整窗全屏或把面板弹成独立窗口的动作——`popout` 只服务实验性的 Agent 看板。
+所以导航栏按钮只能改 Orca 自己的包（需退出 Orca 后运行，卸载即反向改名；Orca 自更新会覆盖）。
 
 验证（本机全部实测）：
 - `canvas.chrome` 经 `orca plugin dev request` 触发隐藏/还原均 `ok:true`；对隐藏前后的
