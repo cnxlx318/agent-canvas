@@ -1,0 +1,153 @@
+// Shared canvas scene model. The worker builds CanvasNode/CanvasEdge/CanvasTodo from live
+// Orca data; the panel renders them and edits only layout (positions, edges, groups).
+import type { CanvasState } from './states.ts'
+
+export type TodoKind = 'gate' | 'ask' | 'blocked'
+
+export type CanvasTodo = {
+  id: string // stable: "<kind>:<id>"
+  kind: TodoKind
+  nodeId: string // '' when the item cannot be tied to a node yet (kept, never dropped)
+  question: string // what needs the person
+  detail?: string
+  options?: string[] // gate choices when known
+  createdAt?: number
+}
+
+export type CanvasNode = {
+  id: string // worktreeId, "bot:<name>", or "offer:<key>" for a pending create card
+  name: string
+  purpose?: string // specialty / SOUL.md first paragraph / task spec
+  host: string // hostId, e.g. local, ssh:…, runtime:…
+  hostConnected: boolean
+  agent?: string | null
+  state: CanvasState
+  summary?: string // most recent overview line (last assistant message / prompt / comment)
+  taskTitle?: string | null
+  sessionId?: string | null // chat agent session, for replying (agent.send)
+  todoCount: number
+  bot?: string | null
+  botHome?: boolean
+  worktreeId?: string | null
+  path?: string | null
+  branch?: string | null
+  repo?: string | null
+  lastActivityAt?: number | null
+  nextWakeAt?: number | null // automation next run bound to this node, when set
+  /** Linked reviews/issues/refs shown as the node's in/out products (doc P0-3). */
+  links?: string[]
+  terminalCount?: number
+  /** Execution checklist carried by a pending create card (doc P1-9). */
+  steps?: StepItem[]
+  /** Chinese detail line the worker composes from live fields (state/agent/host/todos). */
+  detail?: string
+  /** Person's own content text for the node (editable; shown expanded). */
+  note?: string
+  /** A canvas-local draft: not an Orca task until converted. Never styled like one. */
+  draft?: boolean
+  source: 'worktree' | 'bot' | 'offer' | 'draft'
+}
+
+export type EdgeKind = 'orchestration' | 'manual'
+
+export type CanvasEdge = {
+  id: string
+  from: string
+  to: string
+  kind: EdgeKind
+  /** What flows along the edge, shown when the edge is clicked (doc P0-6). */
+  label?: string
+  builtin: boolean // derived from Orca data; only manual edges are freely deletable
+}
+
+export type CanvasGroup = {
+  id: string
+  name: string
+  members: string[] // node ids
+}
+
+export type StepItem = { text: string; done: boolean }
+
+export type FlowMember = { name: string; purpose?: string; agent?: string | null }
+
+export type CanvasTemplate = {
+  id: string
+  kind: 'builtin' | 'group' | 'flow' | 'user'
+  name: string
+  purpose: string
+  steps: string[] // execution checklist shown after drop (doc P1-9)
+  /** Flow templates carry what to recreate when dropped on the canvas (doc P1-14). */
+  members?: FlowMember[]
+  flowEdges?: { from: number; to: number }[] // indices into members
+}
+
+export type OfferRow = {
+  key: string
+  name: string
+  purpose: string
+  agent?: string | null
+  template?: string | null
+  steps?: StepItem[]
+  createdAt: number
+  accepted?: boolean
+}
+
+export type AuditEntry = { at: number; action: string; detail: string }
+
+/** Create-form options: the same agents and projects Orca's own create flow offers. */
+export type CreateMeta = { agents: string[]; projects: { id: string; name: string }[] }
+
+export type Snapshot = {
+  nodes: CanvasNode[]
+  edges: CanvasEdge[]
+  todos: CanvasTodo[]
+  hosts: { id: string; name: string; connected: boolean }[]
+  generatedAt: number
+  warnings: string[]
+  /** Agent CLIs installed on this host, for the create form. */
+  agents?: string[]
+  /** Git projects available for worktree creation. */
+  projects?: { id: string; name: string }[]
+}
+
+export type CanvasStatePayload = {
+  snapshot: Snapshot
+  groups: CanvasGroup[]
+  /** Persisted node positions; the panel keeps its own drag state on top of these. */
+  layout: LayoutMap
+  audit: AuditEntry[]
+  /** Per-node view state: size, font scale, expanded content. */
+  views: Record<string, NodeView>
+  /** Person's content notes keyed by node id. */
+  notes: Record<string, string>
+  /** Execution checklists keyed by node id; the only progress source (person's choice C). */
+  stepLists: Record<string, StepItem[]>
+  /** Edge routing style: PCB orthogonal walk or the old bezier curve. */
+  routing: 'pcb' | 'bezier'
+  /** Nodes removed from the canvas view only; the tasks keep running in Orca. */
+  hidden: string[]
+}
+
+/** Size/font/expand overrides for one node. */
+export type NodeView = { w?: number; h?: number; font?: number; expanded?: boolean }
+
+/** A canvas-local draft node: lives in canvas storage, never pretends to be an Orca task. */
+export type DraftRow = {
+  id: string
+  name: string
+  content?: string
+  x: number
+  y: number
+  createdAt: number
+}
+
+/** A preset template the person created (deletable; builtin templates are not). */
+export type UserTemplate = {
+  id: string
+  name: string
+  purpose: string
+  steps: string[]
+  createdAt: number
+}
+
+export type LayoutMap = Record<string, { x: number; y: number }>

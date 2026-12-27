@@ -1,0 +1,713 @@
+// 入口：接线 Orca 帧事件、数据流、工具栏、键盘快捷键与全屏。
+/* global orca */
+'use strict'
+import { ask, cam, live, persistEdits, persistView, pushHistory, redo, sel, ui, undo, view, toast, clearCssCache } from './state.js'
+import { centerOn, computeBounds, draw, fitView, nodePosOf, resize } from './render.js'
+import { applyI18n, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, promptEdgeLabel, renderGroups, renderInbox, renderTemplates } from './ui.js'
+
+const $ = (id) => document.getElementById(id)
+const app = $('app')
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+ui.reduceMotion = reduceMotion.matches
+document.documentElement.classList.toggle('reduce-motion', reduceMotion.matches)
+reduceMotion.addEventListener('change', (e) => {
+  ui.reduceMotion = e.matches
+  document.documentElement.classList.toggle('reduce-motion', e.matches)
+})
+
+// ---------- data flow ----------
+function ingest(payload) {
+  if (!payload) return
+  const snapshot = payload.snapshot
+  const nextOrder = []
+  const seen = new Set()
+  for (const node of snapshot.nodes) {
+    const prev = live.nodes.get(node.id)
+    live.nodes.set(node.id, prev ? Object.assign(prev, node) : node)
+    nextOrder.push(node.id)
+    seen.add(node.id)
+  }
+  for (const id of [...live.nodes.keys()]) {
+    if (!seen.has(id)) live.nodes.delete(id)
+  }
+  // Stable order: keep existing positions, append new nodes; sort only on first fill.
+  live.order = nextOrder
+  live.edges = snapshot.edges
+  live.todos = snapshot.todos
+  live.groups = payload.groups ?? live.groups
+  live.hosts = snapshot.hosts
+  live.agents = snapshot.agents ?? live.agents
+  live.projects = snapshot.projects ?? live.projects
+  live.warnings = snapshot.warnings ?? []
+  live.audit = payload.audit ?? live.audit
+  live.generatedAt = snapshot.generatedAt
+  live.routing = payload.routing ?? live.routing
+  live.hidden = payload.hidden ?? live.hidden
+  // notes ride on the node objects; the worker merges them into `detail` for display.
+  for (const node of snapshot.nodes) node.note = payload.notes?.[node.id]
+  live.offerSteps = {}
+  for (const node of snapshot.nodes) {
+    if (node.source === 'offer') live.offerSteps[node.id] = node.steps
+  }
+
+  // The panel owns positions while dragging; adopt stored ones only when we have none of our
+  // own or already agree, so a slow reply can never clobber an in-flight drag.
+  if (payload.layout && !ui.dragging) {
+    for (const [id, pos] of Object.entries(payload.layout)) {
+      const local = live.layout.get(id)
+      const same = local && Math.abs(local.x - pos.x) < 0.5 && Math.abs(local.y - pos.y) < 0.5
+      if (!local || same) live.layout.set(id, pos)
+    }
+  }
+  if (payload.views) {
+    for (const [id, v] of Object.entries(payload.views)) {
+      if (ui.viewDirty.has(id)) continue // our own edits are authoritative until they land
+      const local = live.views[id]
+      const same = local && local.w === v.w && local.h === v.h && local.font === v.font && local.expanded === v.expanded
+      if (!local || same) live.views[id] = v
+    }
+  }
+  if (placeUnpositioned()) void ask('canvas.layout', { layout: Object.fromEntries(live.layout) }).catch?.(() => undefined)
+
+  for (const [id, node] of live.nodes) node._hidden = !visible(node)
+  $('warnbar').hidden = live.warnings.length === 0
+  $('warnbar').textContent = live.warnings.join(' · ')
+  $('empty').hidden = live.order.length > 0
+  renderInbox()
+  renderGroups()
+  buildFilters()
+  if (ui.drawer && live.nodes.has(ui.drawer)) openDrawer(ui.drawer)
+  draw()
+}
+
+/** Fresh nodes get a slot in the current viewport grid; returns true when any was placed.
+ *  A pile of nodes at one point reads as a broken canvas, so this must never collapse. */
+function placeUnpositioned() {
+  const missing = live.order.filter((id) => !live.layout.has(id))
+  if (missing.length === 0) return false
+  const rect = $('view').getBoundingClientRect()
+  const center = { x: (-cam.x + rect.width / 2) / cam.scale, y: (-cam.y + rect.height / 2) / cam.scale }
+  const columns = Math.max(3, Math.min(6, Math.ceil(Math.sqrt(missing.length))))
+  const existing = live.order.length - missing.length
+  missing.forEach((id, i) => {
+    const slot = existing + i
+    live.layout.set(id, { x: center.x + (slot % columns) * 300 - (columns * 300) / 2 + 150, y: center.y + Math.floor(slot / columns) * 190 - 190 })
+  })
+  return true
+}
+
+let filterTimer
+function visible(node) {
+  const state = $('filterState').value
+  const host = $('filterHost').value
+  const agent = $('filterAgent').value
+  if (state && node.state !== state) return false
+  if (host && node.host !== host) return false
+  if (agent && node.agent !== agent) return false
+  const q = $('search').value.trim().toLowerCase()
+  if (q && !`${node.name} ${node.purpose ?? ''} ${node.bot ?? ''} ${node.summary ?? ''}`.toLowerCase().includes(q)) return false
+  return true
+}
+
+function reapplyFilter() {
+  clearTimeout(filterTimer)
+  filterTimer = setTimeout(() => {
+    for (const [id, node] of live.nodes) node._hidden = !visible(node)
+    let shown = 0
+    for (const id of live.order) if (!live.nodes.get(id)._hidden) shown++
+    draw()
+    if ($('search').value.trim()) toast(view.t('matchCount', shown))
+  }, 200)
+}
+
+function buildFilters() {
+  syncOptions($('filterState'), [...new Set([...live.nodes.values()].map((n) => n.state))].map((s) => [s, view.stateLabel(s)]), view.t('allStates'))
+  syncOptions($('filterHost'), live.hosts.map((h) => [h.id, h.name || h.id]), view.t('allHosts'))
+  syncOptions($('filterAgent'), [...new Set([...live.nodes.values()].map((n) => n.agent).filter(Boolean))].map((a) => [a, a]), view.t('allAgents'))
+}
+
+function syncOptions(select, entries, firstLabel) {
+  const current = select.value
+  select.innerHTML = ''
+  const first = document.createElement('option')
+  first.value = ''
+  first.textContent = firstLabel
+  select.append(first)
+  for (const [value, label] of entries) {
+    const option = document.createElement('option')
+    option.value = value
+    option.textContent = label
+    select.append(option)
+  }
+  if (current && [...select.options].some((o) => o.value === current)) select.value = current
+}
+
+async function loadTemplates() {
+  const answer = await ask('canvas.templates', {})
+  if (answer?.templates) {
+    live.templates = answer.templates
+    renderTemplates()
+  }
+}
+window.__canvasReloadTemplates = loadTemplates
+// 新建项目成功后立刻重取快照，让项目下拉与画布看到新项目。
+window.__canvasRefresh = () => refresh()
+
+async function refresh() {
+  const payload = await ask('canvas.state', {})
+  if (payload) ingest(payload)
+}
+
+orca.plugin.on('canvas.changed', (payload) => ingest(payload))
+orca.plugin.on('canvas.error', ({ action, reason }) => toast(`${action}: ${reason}`, true))
+orca.on('theme', () => {
+  clearCssCache()
+  draw()
+})
+
+// ---------- toolbar ----------
+$('search').addEventListener('input', reapplyFilter)
+$('filterState').addEventListener('change', reapplyFilter)
+$('filterHost').addEventListener('change', reapplyFilter)
+$('filterAgent').addEventListener('change', reapplyFilter)
+$('btnUndo').addEventListener('click', () => {
+  if (!undo()) toast('—')
+})
+$('btnRedo').addEventListener('click', () => {
+  if (!redo()) toast('—')
+})
+$('btnLayout').addEventListener('click', autoLayout)
+$('btnNew').addEventListener('click', () => openCreate(null))
+$('btnRefresh').addEventListener('click', async () => {
+  $('btnRefresh').disabled = true
+  await refresh()
+  await loadTemplates()
+  $('btnRefresh').disabled = false
+})
+$('btnHelp').addEventListener('click', showHelp)
+$('helpClose').addEventListener('click', hideHelp)
+$('emptyCreate').addEventListener('click', () => openCreate(null))
+
+// Sidebar: a column on wide panels, a slide-over under 760 px. One button drives both modes.
+const NARROW = 760
+function sideOpen() {
+  return window.innerWidth < NARROW ? app.classList.contains('side-open') : !app.classList.contains('side-hidden')
+}
+function applySideState() {
+  $('btnSide').setAttribute('aria-expanded', String(sideOpen()))
+}
+$('btnSide').addEventListener('click', () => {
+  if (window.innerWidth < NARROW) {
+    app.classList.toggle('side-open')
+  } else {
+    app.classList.toggle('side-hidden')
+    // The stage fills the freed width: re-measure and refit.
+    resize()
+    draw()
+  }
+  applySideState()
+})
+
+// ---------- page mode: the canvas owns the whole window ----------
+// Orca gives the frame no mount-placement signal; the full-page host (patched app-rail
+// destination) mounts it at window width, while the right-sidebar panel stays far narrower.
+// ≥ 70% of the screen means the whole window: in-frame maximize (⤢) and canvas fullscreen (⛶)
+// only shrink chrome that is already gone, so hide both. Esc (the host's) leaves for Orca.
+const isPageFull = () => window.innerWidth >= Math.max(900, (window.screen?.width || 1920) * 0.7)
+function applyPageMode() {
+  $('btnMax').hidden = isPageFull()
+  if (isPageFull()) $('btnFull').hidden = true
+}
+window.addEventListener('resize', applyPageMode)
+applyPageMode()
+
+// ---------- maximize (in-frame) + fullscreen (window) ----------
+$('btnMax').addEventListener('click', () => {
+  app.classList.toggle('maximized')
+  $('side').hidden = false
+  $('btnMax').textContent = app.classList.contains('maximized') ? '⤡' : '⤢'
+  $('btnMax').title = view.t(app.classList.contains('maximized') ? 'exitMaximize' : 'maximize')
+  requestAnimationFrame(() => {
+    resize()
+    fitView()
+  })
+})
+
+const fullscreenSupported = typeof document.documentElement.requestFullscreen === 'function' || typeof document.documentElement.webkitRequestFullscreen === 'function'
+
+/* Fullscreen. The person asked for the canvas to fill the whole screen: Orca's own sidebar
+ * (host `commands.run('sidebar.left.toggle')`), the plugin toolbar, everything. Orca also
+ * injects `disableHtmlFullscreenWindowResize` into every plugin frame, so a plugin page cannot
+ * itself own the screen — that part is asked for, measured, and only claimed when the frame
+ * really grew; otherwise the toast says what Orca refused and the canvas still takes every
+ * pixel the frame does have. */
+const isRealFullscreen = () => Boolean(document.fullscreenElement ?? document.webkitFullscreenElement)
+const isCanvasFull = () => app.classList.contains('canvas-full')
+const settle = (ms = 260) => new Promise((done) => setTimeout(done, ms))
+
+function setCanvasFull(on) {
+  app.classList.toggle('canvas-full', on)
+  $('immersiveBar').hidden = !on
+  $('btnFull').textContent = on ? '⤡' : '⛶'
+  $('btnFull').title = view.t(on ? 'exitFullscreen' : 'fullscreen')
+  if (on) app.classList.remove('maximized', 'side-hidden')
+  // Orca hides its sidebars asynchronously and the toolbar hides with a class: both reflow
+  // without a window resize event, so re-measure once the layout has settled.
+  requestAnimationFrame(() => {
+    resize()
+    if (live.order.length > 0) fitView()
+  })
+}
+
+async function enterCanvasFull() {
+  // Step 1: Orca's own chrome steps out (the red-boxed sidebar in the person's screenshot).
+  const chrome = await ask('canvas.chrome', { hide: true })
+  setCanvasFull(true)
+  await settle()
+  resize()
+  if (live.order.length > 0) fitView()
+  if (chrome && chrome.ok === false) toast(String(chrome.reason ?? ''), true)
+  // Step 2: ask for the screen itself. Measure against the post-chrome size, not the old one.
+  const before = { w: innerWidth, h: innerHeight }
+  const doc = document
+  try {
+    if (doc.documentElement.requestFullscreen) await doc.documentElement.requestFullscreen({ navigationUI: 'hide' })
+    else if (doc.documentElement.webkitRequestFullscreen) doc.documentElement.webkitRequestFullscreen()
+    else throw new Error('fullscreen unsupported')
+  } catch {
+    return toast(view.t('windowFullscreenDenied'), true)
+  }
+  const grew = await new Promise((done) => setTimeout(() => done(innerWidth > before.w + 8 || innerHeight > before.h + 8), 350))
+  if (!grew) {
+    try {
+      await (doc.exitFullscreen ?? doc.webkitExitFullscreen)?.call(doc)
+    } catch {
+      /* nothing to exit */
+    }
+    return toast(view.t('windowFullscreenDenied'), true)
+  }
+  toast(view.t('canvasFullscreenHint'))
+}
+
+async function toggleFullscreen() {
+  if (isCanvasFull()) {
+    setCanvasFull(false)
+    await ask('canvas.chrome', { hide: false })
+    await settle()
+    resize()
+    if (live.order.length > 0) fitView()
+    return toast(view.t('exitFullscreen'))
+  }
+  if (isRealFullscreen()) {
+    const exit = document.exitFullscreen ?? document.webkitExitFullscreen
+    try {
+      if (exit) await exit.call(document)
+    } catch {
+      /* already out */
+    }
+    return
+  }
+  await enterCanvasFull()
+}
+$('btnFull').addEventListener('click', () => void toggleFullscreen())
+$('immExit').addEventListener('click', () => void toggleFullscreen())
+// Closing or hiding the panel mid-fullscreen must not leave Orca's sidebars hidden.
+window.addEventListener('pagehide', () => {
+  if (isCanvasFull()) void ask('canvas.chrome', { hide: false })
+})
+$('immSide').addEventListener('click', () => {
+  app.classList.toggle('side-open')
+  applySideState()
+})
+document.addEventListener('fullscreenchange', () => {
+  if (!isRealFullscreen() && !isCanvasFull()) return
+  requestAnimationFrame(() => {
+    resize()
+    if (live.order.length > 0) fitView()
+  })
+})
+$('btnFull').hidden = !fullscreenSupported || isPageFull()
+
+// ---------- help ----------
+function showHelp() {
+  const help = $('help')
+  help.hidden = false
+  const list = $('helpList')
+  list.innerHTML = ''
+  for (const [key, label] of view.t('helpKeys')) {
+    const li = document.createElement('li')
+    li.innerHTML = `<kbd>${key}</kbd> ${label}`
+    list.append(li)
+  }
+}
+function hideHelp() {
+  $('help').hidden = true
+}
+
+// ---------- keyboard (doc §5 快捷键 + 键盘可达) ----------
+window.addEventListener('keydown', (event) => {
+  const target = event.target
+  const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement
+  const mod = event.ctrlKey || event.metaKey
+
+  if (event.key === 'Escape') {
+    if (!$('ctxmenu').hidden) return hideCtxMenu()
+    if (!$('help').hidden) return hideHelp()
+    if (!$('modal').hidden) return ($('modal').hidden = true)
+    if (isCanvasFull() && !app.classList.contains('side-open')) {
+      // Full path out: Orca's sidebars come back too, exactly as they were before.
+      return void toggleFullscreen()
+    }
+    if (app.classList.contains('side-open')) {
+      app.classList.remove('side-open')
+      return applySideState()
+    }
+    if (!$('drawer').hidden) return closeDrawer()
+    if (ui.linkFrom) return ((ui.linkFrom = null), draw())
+    sel.nodes.clear()
+    sel.edges.clear()
+    return draw()
+  }
+  if (event.key === 'F1') {
+    event.preventDefault()
+    return showHelp()
+  }
+  if (event.key === '?' && !typing) {
+    event.preventDefault()
+    return showHelp()
+  }
+  // F11 is left to Orca's own window-fullscreen menu accelerator; the panel must not steal
+  // it (the toast tells the person to press F11 for the window — stealing it would lie).
+  if (mod && event.shiftKey && (event.key === 'F' || event.key === 'f')) {
+    event.preventDefault()
+    return void toggleFullscreen()
+  }
+  if (mod && (event.key === 'z' || event.key === 'Z')) {
+    event.preventDefault()
+    return void (event.shiftKey ? redo() : undo())
+  }
+  if (mod && (event.key === 'y' || event.key === 'Y')) {
+    event.preventDefault()
+    return void redo()
+  }
+  if (mod && (event.key === 'f' || event.key === 'F')) {
+    event.preventDefault()
+    return $('search').focus()
+  }
+  if (mod && event.key === '0') {
+    event.preventDefault()
+    cam.scale = 1
+    return fitView()
+  }
+  if (mod && (event.key === 'a' || event.key === 'A') && !typing) {
+    event.preventDefault()
+    for (const id of live.order) if (!live.nodes.get(id)._hidden) sel.nodes.add(id)
+    window.dispatchEvent(new Event('selection:changed'))
+    return draw()
+  }
+  if (typing) return
+  if (event.key === 'n' || event.key === 'N') {
+    event.preventDefault()
+    return openCreate(null)
+  }
+  if (event.key === 'l' || event.key === 'L') {
+    event.preventDefault()
+    return autoLayout()
+  }
+  if (event.key === 'f' || event.key === 'F') {
+    const only = [...sel.nodes][0]
+    if (only) {
+      event.preventDefault()
+      return centerOn(only, 1)
+    }
+  }
+  if (event.key === 'Enter') {
+    const only = [...sel.nodes][0]
+    if (only) {
+      event.preventDefault()
+      return openDrawer(only)
+    }
+  }
+  if (event.key === 'Delete' || event.key === 'Backspace') {
+    if (sel.edges.size > 0) {
+      event.preventDefault()
+      pushHistory()
+      const ids = [...sel.edges]
+      for (const id of ids) {
+        const edge = live.edges.find((e) => e.id === id)
+        if (edge && !edge.builtin) {
+          live.edges = live.edges.filter((e) => e.id !== id)
+          void ask('canvas.edgeDelete', { id })
+        }
+      }
+      sel.edges.clear()
+      persistEdits()
+      return draw()
+    }
+  }
+  if (event.key.startsWith('Arrow')) {
+    event.preventDefault()
+    return moveSelection(event.key)
+  }
+})
+
+function moveSelection(key) {
+  const ids = live.order.filter((id) => !live.nodes.get(id)._hidden)
+  if (ids.length === 0) return
+  const current = [...sel.nodes][0]
+  const curNode = current ? live.nodes.get(current) : null
+  if (!curNode) {
+    sel.nodes = new Set([ids[0]])
+    centerOn(ids[0])
+    return draw()
+  }
+  const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[key]
+  const from = nodePosOf(current)
+  let best = null
+  let bestScore = Infinity
+  for (const id of ids) {
+    if (id === current) continue
+    const p = nodePosOf(id)
+    const dx = p.x - from.x
+    const dy = p.y - from.y
+    const along = dx * dir[0] + dy * dir[1]
+    if (along <= 12) continue
+    const cross = Math.abs(dx * dir[1] - dy * dir[0])
+    const score = along + cross * 2
+    if (score < bestScore) {
+      bestScore = score
+      best = id
+    }
+  }
+  if (best) {
+    sel.nodes = new Set([best])
+    centerOn(best)
+    draw()
+  }
+}
+
+// ---------- drag & drop templates onto the canvas ----------
+const stage = $('stage')
+stage.addEventListener('dragover', (e) => {
+  if (e.dataTransfer.types.includes('text/template-id')) {
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'copy'
+  }
+})
+stage.addEventListener('drop', async (e) => {
+  const id = e.dataTransfer.getData('text/template-id')
+  if (!id) return
+  e.preventDefault()
+  const template = live.templates.find((t) => t.id === id)
+  if (!template) return
+  const rect = $('view').getBoundingClientRect()
+  const at = { x: (e.clientX - rect.left - cam.x) / cam.scale - 104, y: (e.clientY - rect.top - cam.y) / cam.scale - 48 }
+  if (template.members) {
+    const answer = await ask('flow.drop', { id: template.id, x: at.x, y: at.y })
+    if (answer?.ok) toast(`${view.t('created')}：${answer.created}`)
+    else if (answer?.reason) toast(String(answer.reason), true)
+    return
+  }
+  openCreate(template, at) // P1-9: drop fills the create form with the template's inputs
+})
+
+// ---------- context menu (需求 1、2、3) ----------
+/** Create a draft node at a world point; optionally wire `from` to it right away. */
+async function addDraft(x, y, connectFrom) {
+  const answer = await ask('node.draftAdd', { name: view.lang === 'zh' ? '新节点' : 'New node', x, y })
+  if (answer?.ok) {
+    toast(view.t('droppedNode'))
+    if (connectFrom && answer.id) {
+      const edge = await ask('canvas.edgeAdd', { from: connectFrom, to: answer.id })
+      if (edge?.ok) await openLabelForEdge(connectFrom, answer.id)
+      else if (edge?.reason) toast(String(edge.reason), true)
+    }
+    await refreshSoon()
+  } else if (answer?.reason) toast(String(answer.reason), true)
+}
+
+/** Ask for the edge content right after a wire lands（需求 5：内容必填）. */
+async function openLabelForEdge(from, to) {
+  const id = `manual:${from}->${to}`
+  const edge = live.edges.find((e) => e.id === id) ?? { id, from, to, kind: 'manual', builtin: false }
+  if (edge.label) return
+  const text = await promptEdgeLabel(edge)
+  if (text === null) toast(view.t('edgeNoLabel'), true)
+}
+
+window.addEventListener('canvas:context', (event) => {
+  buildCtxMenu(event.detail, ctxActions(event.detail))
+})
+
+/** Wire released over blank canvas: the menu offers 在这里创建节点并连线（需求 3）. */
+window.addEventListener('canvas:link-blank', (event) => {
+  const { from, wx, wy, clientX, clientY } = event.detail
+  buildCtxMenu({ node: null, edge: null, wx, wy, clientX, clientY }, { ...ctxActions(event.detail), linkFrom: from })
+})
+
+function ctxActions(detail) {
+  const { wx, wy } = detail
+  return {
+    create: (kind, x, y) => openCreate(null, { x, y }, kind),
+    draft: (x, y, connectFrom) => addDraft(x, y, connectFrom),
+    autoLayout: () => autoLayout(),
+    fit: () => fitView(),
+    toggleRouting: async () => {
+      live.routing = live.routing === 'pcb' ? 'bezier' : 'pcb'
+      await ask('canvas.routing', { mode: live.routing })
+      draw()
+    },
+    showHidden: async () => {
+      const ids = [...live.hidden]
+      live.hidden = [] // optimistic: every node returns now; each worker reply echoes the shrinking set
+      for (const id of ids) await ask('node.hide', { nodeId: id, hidden: false })
+      await refreshSoon()
+    },
+    focus: async (id) => {
+      const answer = await ask('node.focus', { nodeId: id })
+      if (answer && !answer.ok && answer.reason) toast(String(answer.reason), true)
+    },
+    font: (id, delta) => {
+      const cur = live.views[id]?.font ?? 1
+      const next = Math.max(0.7, Math.min(2.2, Math.round((cur + delta * 0.15) * 100) / 100))
+      persistView(id, { font: next })
+      draw()
+    },
+    copy: (id) => {
+      const node = live.nodes.get(id)
+      if (!node) return
+      openCreate(null, undefined, node.bot ? 'bot' : 'worktree', { name: `${node.name}${view.lang === 'zh' ? ' 副本' : ' copy'}`, purpose: node.purpose ?? node.detail ?? '' })
+    },
+    // 克隆空节点: an empty draft beside the source — content-free by design.
+    clone: async (id) => {
+      const p = nodePosOf(id) ?? { x: wx, y: wy }
+      await addDraft(p.x + 240, p.y)
+    },
+    convert: async (id) => {
+      const answer = await ask('node.draftConvert', { id })
+      if (answer?.ok) {
+        toast(view.t('created'))
+        await refreshSoon()
+      } else if (answer?.reason) toast(String(answer.reason), true)
+    },
+    remove: async (id) => {
+      const node = live.nodes.get(id)
+      if (!node) return
+      if (node.draft) {
+        if (!confirm(view.t('deleteConfirm', node.name))) return
+        const answer = await ask('node.delete', { nodeId: id })
+        if (answer?.ok) await refreshSoon()
+        else if (answer?.reason) toast(String(answer.reason), true)
+        return
+      }
+      // A real Orca task is only removed from the canvas view by default（不伪装、不误删）.
+      const answer = await ask('node.hide', { nodeId: id, hidden: true })
+      if (answer?.ok) {
+        live.hidden = answer.hidden ?? [...live.hidden, id]
+        draw()
+        toast(view.t('hideConfirm', node.name), true)
+      } else if (answer?.reason) toast(String(answer.reason), true)
+    },
+    deleteEdge: async () => {
+      const ids = [...sel.edges]
+      if (ids.length === 0) return
+      pushHistory()
+      for (const id of ids) {
+        live.edges = live.edges.filter((e) => e.id !== id)
+        await ask('canvas.edgeDelete', { id })
+      }
+      sel.edges.clear()
+      persistEdits()
+      draw()
+    },
+  }
+}
+
+async function refreshSoon() {
+  const payload = await ask('canvas.state', {})
+  if (payload) ingest(payload)
+}
+
+// A wire that landed on a node must still be described（需求 5）.
+window.addEventListener('edge:created', (event) => {
+  const { from, to } = event.detail
+  void openLabelForEdge(from, to)
+})
+
+// Click anywhere outside the menu closes it.
+window.addEventListener('pointerdown', (event) => {
+  const menu = $('ctxmenu')
+  if (!menu.hidden && !menu.contains(event.target)) hideCtxMenu()
+})
+
+window.addEventListener('node:open', (event) => openDrawer(event.detail))
+window.addEventListener('edge:open', (event) => openEdgeDetail(event.detail))
+window.addEventListener('canvas:changed', () => {
+  computeBounds()
+  draw()
+})
+
+function autoLayout() {
+  // Layered left→right by dependency depth; isolated nodes keep their row order.
+  pushHistory()
+  const depth = new Map()
+  const out = new Map()
+  for (const e of live.edges) {
+    const list = out.get(e.from) ?? []
+    list.push(e.to)
+    out.set(e.from, list)
+  }
+  const visit = (id, guard) => {
+    if (depth.has(id)) return depth.get(id)
+    if (guard.has(id)) return 0
+    guard.add(id)
+    const parents = live.edges.filter((e) => e.to === id).map((e) => e.from)
+    const d = parents.length === 0 ? 0 : Math.max(...parents.map((p) => visit(p, guard))) + 1
+    depth.set(id, d)
+    return d
+  }
+  for (const id of live.order) visit(id, new Set())
+  const columns = new Map()
+  for (const id of live.order) {
+    const d = depth.get(id) ?? 0
+    const list = columns.get(d) ?? []
+    list.push(id)
+    columns.set(d, list)
+  }
+  const sortedDepths = [...columns.keys()].sort((a, b) => a - b)
+  for (const d of sortedDepths) {
+    const ids = columns.get(d)
+    ids.forEach((id, index) => {
+      live.layout.set(id, { x: d * 280, y: index * 150 })
+    })
+  }
+  persistEdits()
+  fitView()
+}
+
+// ---------- boot ----------
+async function boot() {
+  if (ui.booted) return
+  ui.booted = true
+  if (typeof orca?.locale === 'string' && orca.locale) {
+    view.lang = orca.locale.toLowerCase().startsWith('zh') ? 'zh' : 'en'
+  }
+  applyI18n()
+  resize()
+  await refresh()
+  await loadTemplates()
+  if (live.order.length > 0) fitView()
+  applySideState()
+  // Orca pushes canvas.changed on every live change; keep a slow heartbeat only as a
+  // backstop for host reconnections — never a fast poll that would flicker (doc §7).
+  setInterval(() => {
+    if (document.visibilityState !== 'hidden') void refresh()
+  }, 45_000)
+}
+boot().catch((error) => {
+  console.error('canvas boot failed:', error)
+  toast(String(error?.message ?? error), true)
+})
+window.addEventListener('focus', () => {
+  if (ui.booted && live.generatedAt && Date.now() - live.generatedAt > 20_000) void refresh()
+})

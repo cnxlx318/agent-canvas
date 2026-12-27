@@ -1,0 +1,1056 @@
+// The plugin worker: aggregates live Orca data into the canvas scene and runs every canvas
+// action through Orca's own CLI/host surfaces (doc §5: the canvas is a window, not a ledger).
+// The panel asks through orca.panels.handle; events push a rebuilt scene with canvas.changed.
+import { readFile, writeFile } from 'node:fs/promises'
+import type { OrcaWorkerApi } from 'orca/worker'
+import { orcaCli, type CliResult } from './cli.ts'
+import { buildScene, createsCycle, type AutomationRow, type BotRow, type GateRow, type HostRow, type PsWorktree } from './scene.ts'
+import type { AuditEntry, CanvasEdge, CanvasGroup, CanvasStatePayload, CanvasTemplate, CreateMeta, DraftRow, FlowMember, LayoutMap, NodeView, OfferRow, Snapshot, StepItem, UserTemplate } from './model.ts'
+import { STATE_META } from './states.ts'
+
+// ---- storage keys ----
+const K_LAYOUT = 'layout'
+const K_EDGES = 'edges'
+const K_GROUPS = 'groups'
+const K_OFFERS = 'offers'
+const K_AUDIT = 'audit'
+const K_FLOWS = 'flows'
+const K_VIEWS = 'views'
+const K_NOTES = 'notes'
+const K_STEPS = 'steps'
+const K_DRAFTS = 'drafts'
+const K_HIDDEN = 'hidden'
+const K_USER_TPLS = 'userTemplates'
+const K_ROUTING = 'routing'
+
+// Templates (doc §3): preset bot roles. Drop-in prefills the create form and carries a
+// checklist the person ticks as work proceeds — never a fake progress bar (doc §9).
+const TEMPLATES: CanvasTemplate[] = [
+  { id: 'pr-review', kind: 'builtin', name: '代码审查', purpose: '审查指定分支/PR 的改动，按严重度列出问题与建议', steps: ['拉取目标改动', '静态检查与测试', '逐条给出问题与建议', '输出审查报告'] },
+  { id: 'bug-hunt', kind: 'builtin', name: '缺陷排查', purpose: '复现并定位缺陷，给出根因与修复方案', steps: ['复现路径', '定位根因', '最小修复', '回归验证'] },
+  { id: 'dep-upgrade', kind: 'builtin', name: '依赖升级', purpose: '升级依赖并保证构建与测试通过', steps: ['列出现存依赖差距', '逐项升级', '跑测试', '汇总变更与风险'] },
+  { id: 'security-check', kind: 'builtin', name: '安全检查', purpose: '扫描依赖与代码中的安全风险，给出修复建议', steps: ['依赖漏洞扫描', '高危模式扫描', '配置检查', '给出修复优先级'] },
+]
+
+export type Deps = {
+  /** Every mutating CLI call goes through here so tests never touch the real Orca. */
+  run: <T>(args: string[], timeoutMs?: number) => Promise<CliResult<T>>
+  worktreePs: () => Promise<PsWorktree[] | null>
+  botList: () => Promise<BotRow[] | null>
+  hostList: () => Promise<HostRow[] | null>
+  automations: () => Promise<AutomationRow[] | null>
+  pendingGates: () => Promise<GateRow[]>
+  agentsInstalled: () => Promise<string[]>
+  projects: () => Promise<{ id: string; name: string }[]>
+}
+
+// Tests swap these; Orca always uses the real ones.
+export const testHooks: { deps: Deps } = { deps: realDeps() }
+
+/** Orca sidebars this plugin hid for canvas fullscreen and has not restored yet. Module-level
+ *  so `deactivate` can undo them even if the panel vanished first. */
+let hiddenChrome: string[] = []
+let workerApi: OrcaWorkerApi | null = null
+
+function realDeps(): Deps {
+  const cliOff = () => process.env.ORCA_CANVAS_DISABLE_CLI === '1'
+  return {
+    run: <T,>(args: string[], timeoutMs?: number) => orcaCli<T>(args, timeoutMs),
+    worktreePs: async () => {
+      if (cliOff()) return []
+      const r = await testHooks.deps.run<{ worktrees?: PsWorktree[] }>(['worktree', 'ps'], 20_000)
+      return r.ok ? (r.result.worktrees ?? []) : null
+    },
+    botList: async () => {
+      if (cliOff()) return []
+      const r = await testHooks.deps.run<{ bots?: BotRow[] }>(['bot', 'list'], 20_000)
+      return r.ok ? (r.result.bots ?? []) : null
+    },
+    hostList: async () => {
+      if (cliOff()) return []
+      const r = await testHooks.deps.run<{ hosts?: HostRow[] }>(['host', 'list'], 10_000)
+      return r.ok ? (r.result.hosts ?? []) : null
+    },
+    automations: async () => {
+      if (cliOff()) return []
+      const r = await testHooks.deps.run<{ automations?: AutomationRow[] }>(['automations', 'list'], 10_000)
+      return r.ok ? (r.result.automations ?? []) : null
+    },
+    pendingGates: async () => {
+      if (cliOff()) return []
+      const runs = await testHooks.deps.run<{ runs?: { id: string }[] }>(['orchestration', 'run-list', '--limit', '12'], 10_000)
+      if (!runs.ok) return []
+      const seen = new Set<string>()
+      const gates: GateRow[] = []
+      for (const run of runs.result.runs ?? []) {
+        const g = await testHooks.deps.run<{ gates?: GateRow[] }>(['orchestration', 'gate-list', '--run', run.id], 8_000)
+        if (!g.ok) continue
+        for (const gate of g.result.gates ?? []) {
+          if ((gate.status ?? 'pending') !== 'pending' || seen.has(gate.id)) continue
+          seen.add(gate.id)
+          gates.push({ ...gate, runId: run.id })
+        }
+      }
+      return gates
+    },
+    agentsInstalled: async () => {
+      if (cliOff()) return []
+      const r = await testHooks.deps.run<{ agents?: { id: string }[] }>(['agent', 'installed'], 10_000)
+      return r.ok ? (r.result.agents ?? []).map((a) => a.id) : []
+    },
+    projects: async () => {
+      if (cliOff()) return []
+      const r = await testHooks.deps.run<{ projects?: { id: string; displayName?: string; name?: string; hidden?: boolean }[] }>(['project', 'list'], 10_000)
+      if (!r.ok) return []
+      return (r.result.projects ?? [])
+        .filter((p) => !p.hidden)
+        .map((p) => ({ id: p.id, name: p.displayName ?? p.name ?? p.id }))
+    },
+  }
+}
+
+/** Orca's storage, posts and request answers are strict JSON: drop undefined-valued keys. */
+function jsonSafe<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+function errorMessage(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') return error.message
+  return String(error)
+}
+
+async function loadLayout(orca: OrcaWorkerApi): Promise<LayoutMap> {
+  const v = await orca.storage.get(K_LAYOUT)
+  return v && typeof v === 'object' ? (v as LayoutMap) : {}
+}
+async function loadCustomEdges(orca: OrcaWorkerApi): Promise<CanvasEdge[]> {
+  const v = await orca.storage.get(K_EDGES)
+  return Array.isArray(v) ? (v as CanvasEdge[]) : []
+}
+async function loadGroups(orca: OrcaWorkerApi): Promise<CanvasGroup[]> {
+  const v = await orca.storage.get(K_GROUPS)
+  return Array.isArray(v) ? (v as CanvasGroup[]) : []
+}
+async function loadOffers(orca: OrcaWorkerApi): Promise<OfferRow[]> {
+  const v = await orca.storage.get(K_OFFERS)
+  return Array.isArray(v) ? (v as OfferRow[]) : []
+}
+async function loadAudit(orca: OrcaWorkerApi): Promise<AuditEntry[]> {
+  const v = await orca.storage.get(K_AUDIT)
+  return Array.isArray(v) ? (v as AuditEntry[]) : []
+}
+async function loadFlows(orca: OrcaWorkerApi): Promise<CanvasTemplate[]> {
+  const v = await orca.storage.get(K_FLOWS)
+  return Array.isArray(v) ? (v as CanvasTemplate[]) : []
+}
+async function loadRecord<T>(orca: OrcaWorkerApi, key: string): Promise<Record<string, T>> {
+  const v = await orca.storage.get(key)
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, T>) : {}
+}
+async function loadArray<T>(orca: OrcaWorkerApi, key: string): Promise<T[]> {
+  const v = await orca.storage.get(key)
+  return Array.isArray(v) ? (v as T[]) : []
+}
+
+/** Chinese one-liner the node shows as its body text. Built only from real fields, so the
+ *  canvas reads in the person's language instead of echoing an English agent line (需求 4). */
+function zhDetail(node: {
+  state: string
+  agent?: string | null
+  host: string
+  todoCount: number
+  nextWakeAt?: number | null
+  terminalCount?: number
+  links?: string[]
+  taskTitle?: string | null
+}): string {
+  const STATE_ZH: Record<string, string> = {
+    idle: '空闲：已创建，暂无运行中的任务',
+    running: '运行中：Agent 正在执行',
+    waiting: '等待外部：等依赖或外部事件，不需要你',
+    attention: '需要你处理：有待确认事项',
+    failed: '失败：需要重跑或修复',
+    done: '已完成：任务成功收尾',
+    offline: '失联：所在机器当前不可达',
+  }
+  const parts = [STATE_ZH[node.state] ?? node.state]
+  if (node.agent) parts.push(`Agent ${node.agent}`)
+  if (node.host && node.host !== 'local') parts.push(`机器 ${node.host}`)
+  if (node.todoCount > 0) parts.push(`${node.todoCount} 项待办`)
+  if (node.terminalCount) parts.push(`${node.terminalCount} 个终端`)
+  if (node.links?.length) parts.push(`${node.links.length} 个产物链接`)
+  if (node.nextWakeAt) parts.push(`下次唤醒 ${new Date(node.nextWakeAt).toLocaleString('zh-CN')}`)
+  if (node.taskTitle) parts.push(`任务：${node.taskTitle}`)
+  return parts.join(' · ')
+}
+
+export default function activate(orca: OrcaWorkerApi): void {
+  let lastSnapshot: Snapshot | null = null
+  let lastAttention = new Set<string>()
+  let inFlight: Promise<CanvasStatePayload> | null = null
+  let dirtyTimer: number | undefined
+  let refreshCount = 0
+
+  const store = {
+    layout: {} as LayoutMap,
+    edges: [] as CanvasEdge[],
+    groups: [] as CanvasGroup[],
+    offers: [] as OfferRow[],
+    flows: [] as CanvasTemplate[],
+    audit: [] as AuditEntry[],
+    views: {} as Record<string, NodeView>,
+    notes: {} as Record<string, string>,
+    stepLists: {} as Record<string, StepItem[]>,
+    drafts: [] as DraftRow[],
+    hidden: [] as string[],
+    userTpls: [] as UserTemplate[],
+    routing: 'pcb' as 'pcb' | 'bezier',
+    loaded: false,
+    /** Create-form options are cached once fetched (doc P1-8 fills the same fields as Orca). */
+    createMeta: null as CreateMeta | null,
+  }
+
+  async function audit(action: string, detail: string): Promise<void> {
+    store.audit.unshift({ at: Date.now(), action, detail })
+    store.audit = store.audit.slice(0, 200)
+    await orca.storage.set(K_AUDIT, jsonSafe(store.audit))
+  }
+
+  async function ensureLoaded(): Promise<void> {
+    if (store.loaded) return
+    store.layout = await loadLayout(orca)
+    store.edges = await loadCustomEdges(orca)
+    store.groups = await loadGroups(orca)
+    store.offers = await loadOffers(orca)
+    store.flows = await loadFlows(orca)
+    store.audit = await loadAudit(orca)
+    store.views = await loadRecord<NodeView>(orca, K_VIEWS)
+    store.notes = await loadRecord<string>(orca, K_NOTES)
+    store.stepLists = await loadRecord<StepItem[]>(orca, K_STEPS)
+    store.drafts = await loadArray<DraftRow>(orca, K_DRAFTS)
+    store.hidden = await loadArray<string>(orca, K_HIDDEN)
+    store.userTpls = await loadArray<UserTemplate>(orca, K_USER_TPLS)
+    const routing = await orca.storage.get(K_ROUTING)
+    store.routing = routing === 'bezier' ? 'bezier' : 'pcb'
+    store.loaded = true
+  }
+
+  async function build(): Promise<CanvasStatePayload> {
+    await ensureLoaded()
+    const deps = testHooks.deps
+    const wantCreateMeta = store.createMeta === null
+    const [ps, bots, hosts, autos, gates, agents, projects] = await Promise.all([
+      deps.worktreePs(),
+      deps.botList(),
+      deps.hostList(),
+      deps.automations(),
+      deps.pendingGates(),
+      wantCreateMeta ? deps.agentsInstalled() : Promise.resolve(store.createMeta!.agents),
+      wantCreateMeta ? deps.projects() : Promise.resolve(store.createMeta!.projects),
+    ])
+    if (wantCreateMeta && (agents.length > 0 || projects.length > 0)) {
+      store.createMeta = { agents, projects }
+    }
+    const warnings: string[] = []
+    if (ps === null) warnings.push('worktree ps 不可用：节点状态可能缺失')
+    if (hosts === null) warnings.push('host list 不可用：失联状态可能无法判定')
+
+    // Gate → node: match the run's task titles / conversation names against question text.
+    const gateNodeIds: Record<string, string> = {}
+    if (gates.length > 0 && ps) {
+      const titles: [string, string][] = []
+      for (const wt of ps) {
+        for (const a of wt.agents ?? []) {
+          if (a.taskTitle) titles.push([a.taskTitle, wt.worktreeId])
+          if (a.conversationName) titles.push([a.conversationName, wt.worktreeId])
+        }
+        if (wt.displayName) titles.push([wt.displayName, wt.worktreeId])
+      }
+      for (const g of gates) {
+        const q = (g.question ?? '').trim()
+        for (const [title, nodeId] of titles) {
+          if (title.length > 1 && q.includes(title)) {
+            gateNodeIds[g.id] = nodeId
+            break
+          }
+        }
+      }
+    }
+
+    const snapshot = buildScene({
+      psWorktrees: ps ?? [],
+      bots: bots ?? [],
+      hosts: hosts ?? [],
+      automations: autos ?? [],
+      pendingGates: gates,
+      gateNodeIds,
+      customEdges: store.edges,
+      customGroups: store.groups,
+      warnings,
+    })
+
+    // Pending create cards (bot create --offer not yet accepted) show as placeholder nodes;
+    // once the bot exists Orca's own list carries it and the placeholder disappears.
+    const aliveNames = new Set((bots ?? []).map((b) => b.name))
+    for (const offer of store.offers) {
+      if (offer.accepted || aliveNames.has(offer.name)) continue
+      snapshot.nodes.push({
+        id: `offer:${offer.key}`,
+        name: offer.name,
+        purpose: offer.purpose,
+        host: 'local',
+        hostConnected: true,
+        agent: offer.agent ?? null,
+        state: 'idle',
+        summary: '等待在 Orca 卡片中确认创建',
+        todoCount: 0,
+        bot: offer.name,
+        botHome: true,
+        steps: offer.steps,
+        source: 'offer',
+      })
+    }
+    if (agents.length > 0) snapshot.agents = agents
+    if (projects.length > 0) snapshot.projects = projects
+
+    lastSnapshot = snapshot
+    refreshCount++
+
+    const attention = snapshot.nodes.filter((n) => n.state === 'attention')
+    const ids = new Set(attention.map((n) => n.id))
+    try {
+      if (attention.length > 0) {
+        await orca.host.call('statusBar.update', { id: 'attention', text: `${attention.length} 项待处理`, tone: 'warning', visible: true })
+        const settings = await orca.settings.get()
+        if (settings.notifyOnAttention !== false) {
+          const meta = STATE_META.attention
+          for (const n of attention) {
+            if (lastAttention.has(n.id)) continue
+            void orca.host.call('notifications.show', { title: `${meta.icon} ${meta.zh}：${n.name}`, body: n.summary ?? '' }).catch(() => undefined)
+          }
+        }
+      } else {
+        await orca.host.call('statusBar.update', { id: 'attention', text: '画布无待办', tone: 'neutral', visible: true })
+      }
+    } catch {
+      /* status bar and notifications are best-effort */
+    }
+    lastAttention = ids
+
+    // Draft nodes: canvas-local placeholders (克隆空节点). They never claim a task state.
+    const hidden = new Set(store.hidden)
+    for (const draft of store.drafts) {
+      snapshot.nodes.push({
+        id: draft.id,
+        name: draft.name,
+        purpose: draft.content ?? '本地草稿：还没有对应的 Orca 任务',
+        host: 'local',
+        hostConnected: true,
+        state: 'idle',
+        summary: '草稿：可在右键菜单里转为创建卡片',
+        detail: '本地草稿，未启动任何任务',
+        todoCount: 0,
+        draft: true,
+        source: 'draft',
+      })
+      if (store.layout[draft.id] == null) store.layout[draft.id] = { x: draft.x, y: draft.y }
+    }
+
+    for (const node of snapshot.nodes) {
+      // A draft's own wording survives; real nodes get the person's note or the Chinese line.
+      node.detail = store.notes[node.id] || (node.draft ? node.detail : zhDetail(node))
+      if (store.stepLists[node.id]?.length) node.steps = store.stepLists[node.id]
+    }
+    snapshot.nodes = snapshot.nodes.filter((n) => !hidden.has(n.id))
+    const liveIds = new Set(snapshot.nodes.map((n) => n.id))
+    snapshot.edges = snapshot.edges.filter((e) => liveIds.has(e.from) && liveIds.has(e.to))
+
+    return jsonSafe({
+      snapshot,
+      groups: store.groups,
+      layout: store.layout,
+      audit: store.audit,
+      views: store.views,
+      notes: store.notes,
+      stepLists: store.stepLists,
+      routing: store.routing,
+      hidden: store.hidden,
+    }) as CanvasStatePayload
+  }
+
+  async function refresh(push: boolean): Promise<CanvasStatePayload> {
+    if (inFlight) return inFlight
+    inFlight = build()
+    try {
+      const payload = await inFlight
+      if (push) orca.panels.post('canvas.changed', payload)
+      return payload
+    } finally {
+      inFlight = null
+    }
+  }
+
+  function scheduleRefresh(): void {
+    clearTimeout(dirtyTimer)
+    dirtyTimer = setTimeout(() => {
+      dirtyTimer = undefined
+      void refresh(true).catch((error) => orca.log(`refresh failed: ${errorMessage(error)}`))
+    }, 700)
+  }
+
+  // Live status changes arrive from Orca; the canvas repaints without polling (doc §7 实时).
+  orca.events.on('agent.status.changed', scheduleRefresh)
+  orca.events.on('workspace.created', scheduleRefresh)
+  orca.events.on('workspace.removed', scheduleRefresh)
+
+  orca.commands.register('agent-canvas.refresh', async () => {
+    const payload = await refresh(true)
+    return `无限画布：${payload.snapshot.nodes.length} 个节点，${payload.snapshot.todos.length} 项待办（第 ${refreshCount} 次刷新）`
+  })
+
+  // ---- panel request handlers ----
+  orca.panels.handle('canvas.state', async () => refresh(false))
+
+  orca.panels.handle('canvas.layout', async ({ layout }) => {
+    await ensureLoaded()
+    store.layout = layout
+    await orca.storage.set(K_LAYOUT, jsonSafe(layout))
+    return { ok: true } as const
+  })
+
+  orca.panels.handle('canvas.edgeAdd', async ({ from, to, label }) => {
+    await ensureLoaded()
+    if (!lastSnapshot) await build()
+    const nodes = new Set((lastSnapshot?.nodes ?? []).map((n) => n.id))
+    if (!nodes.has(from) || !nodes.has(to)) return { ok: false, reason: '连线端点不存在，可能已被删除，请刷新后重试' }
+    if (from === to) return { ok: false, reason: '不允许指向自己' }
+    if (store.edges.some((e) => e.from === from && e.to === to)) return { ok: false, reason: '这条连线已经存在' }
+    if (store.edges.some((e) => e.from === to && e.to === from)) return { ok: false, reason: '反向连线已存在；循环依赖没有明确用途，已拒绝' }
+    if (createsCycle(lastSnapshot?.edges ?? [], from, to)) {
+      return { ok: false, reason: '这条连线会形成循环依赖：下游产物无法回流给上游。如确需互相唤醒，请改为两条各自说明用途的连线，或合并为一个流程分组' }
+    }
+    store.edges.push({ id: `manual:${from}->${to}`, from, to, kind: 'manual', label, builtin: false })
+    await orca.storage.set(K_EDGES, jsonSafe(store.edges))
+    await audit('edge.add', `${from} → ${to}${label ? `（${label}）` : ''}`)
+    void refresh(true)
+    return { ok: true }
+  })
+
+  orca.panels.handle('canvas.edgeDelete', async ({ id }) => {
+    await ensureLoaded()
+    const before = store.edges.length
+    store.edges = store.edges.filter((e) => e.id !== id)
+    if (store.edges.length !== before) {
+      await orca.storage.set(K_EDGES, jsonSafe(store.edges))
+      await audit('edge.delete', id)
+    }
+    void refresh(true)
+    return { ok: true }
+  })
+
+  // Rewrite what flows along a manual edge. The label is the point of the edge, so an empty
+  // one is refused rather than silently stored (需求 5).
+  orca.panels.handle('canvas.edgeLabel', async ({ id, label }) => {
+    await ensureLoaded()
+    const edge = store.edges.find((e) => e.id === id)
+    if (!edge) return { ok: false, reason: '连线不存在，可能已被删除' }
+    const text = String(label ?? '').trim()
+    if (!text) return { ok: false, reason: '连线内容不能为空' }
+    edge.label = text
+    await orca.storage.set(K_EDGES, jsonSafe(store.edges))
+    await audit('edge.label', `${edge.from} → ${edge.to}：${text.slice(0, 60)}`)
+    void refresh(true)
+    return { ok: true }
+  })
+
+  // Per-node view state (size / font scale / expanded). Purely visual, so no audit trail.
+  orca.panels.handle('canvas.view', async ({ nodeId, view }) => {
+    await ensureLoaded()
+    const next: NodeView = { ...store.views[nodeId] }
+    for (const key of ['w', 'h', 'font'] as const) {
+      const value = view[key]
+      if (typeof value === 'number' && Number.isFinite(value)) next[key] = value
+    }
+    if (typeof view.expanded === 'boolean') next.expanded = view.expanded
+    store.views[nodeId] = next
+    await orca.storage.set(K_VIEWS, jsonSafe(store.views))
+    return { ok: true } as const
+  })
+
+  orca.panels.handle('canvas.note', async ({ nodeId, text }) => {
+    await ensureLoaded()
+    const trimmed = String(text ?? '').trim()
+    if (trimmed) store.notes[nodeId] = trimmed
+    else delete store.notes[nodeId]
+    await orca.storage.set(K_NOTES, jsonSafe(store.notes))
+    void refresh(true)
+    return { ok: true } as const
+  })
+
+  // The execution checklist is the only progress source (需求 4, 选择 C): ticks are the person's,
+  // never an estimate. An empty list means "no progress bar", which the panel honors.
+  orca.panels.handle('canvas.steps', async ({ nodeId, steps }) => {
+    await ensureLoaded()
+    const list = (Array.isArray(steps) ? steps : [])
+      .map((s) => ({ text: String(s?.text ?? '').trim(), done: Boolean(s?.done) }))
+      .filter((s) => s.text.length > 0)
+      .slice(0, 40)
+    if (list.length > 0) store.stepLists[nodeId] = list
+    else delete store.stepLists[nodeId]
+    await orca.storage.set(K_STEPS, jsonSafe(store.stepLists))
+    void refresh(true)
+    return { ok: true } as const
+  })
+
+  orca.panels.handle('canvas.routing', async ({ mode }) => {
+    await ensureLoaded()
+    store.routing = mode === 'bezier' ? 'bezier' : 'pcb'
+    await orca.storage.set(K_ROUTING, store.routing)
+    void refresh(true)
+    return { ok: true } as const
+  })
+
+  // ---- draft nodes (克隆空节点 / 新建空节点 / 连线落在空白) ----
+  orca.panels.handle('node.draftAdd', async ({ name, content, x, y }) => {
+    await ensureLoaded()
+    const title = String(name ?? '').trim()
+    if (!title) return { ok: false, reason: '节点名称不能为空' }
+    const id = `draft:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+    const px = Number(x) || 0
+    const py = Number(y) || 0
+    store.drafts.push({ id, name: title, content: String(content ?? '').trim() || undefined, x: px, y: py, createdAt: Date.now() })
+    store.layout[id] = { x: px, y: py }
+    await orca.storage.set(K_DRAFTS, jsonSafe(store.drafts))
+    await orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
+    await audit('node.draftAdd', title)
+    // Awaited: the panel may wire this node in the very next request, and the edge handler
+    // validates both ends against the snapshot.
+    await refresh(true)
+    return { ok: true, id }
+  })
+
+  // A draft becomes a real task only through Orca's own create card; the draft then retires.
+  orca.panels.handle('node.draftConvert', async ({ id }) => {
+    await ensureLoaded()
+    const draft = store.drafts.find((d) => d.id === id)
+    if (!draft) return { ok: false, reason: '草稿节点不存在' }
+    const args = ['bot', 'create', '--offer', '--name', draft.name, '--purpose', draft.content || draft.name]
+    const r = await testHooks.deps.run<Record<string, unknown>>(args, 20_000)
+    if (!r.ok) return { ok: false, reason: `创建卡片未能发出：${r.message || r.code}` }
+    const key = `of_${Date.now().toString(36)}`
+    store.offers.push({ key, name: draft.name, purpose: draft.content || draft.name, createdAt: Date.now() })
+    store.layout[`offer:${key}`] = { x: draft.x, y: draft.y }
+    store.drafts = store.drafts.filter((d) => d.id !== id)
+    store.hidden = store.hidden.filter((h) => h !== id)
+    await orca.storage.set(K_OFFERS, jsonSafe(store.offers))
+    await orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
+    await orca.storage.set(K_DRAFTS, jsonSafe(store.drafts))
+    await orca.storage.set(K_HIDDEN, jsonSafe(store.hidden))
+    await audit('node.draftConvert', `${draft.name} → 创建卡片`)
+    void refresh(true)
+    return { ok: true }
+  })
+
+  // Hiding is a canvas-view concern only: the task keeps running in Orca (需求 2 的删除安全边界).
+  orca.panels.handle('node.hide', async ({ nodeId, hidden }) => {
+    await ensureLoaded()
+    const set = new Set(store.hidden)
+    if (hidden) set.add(nodeId)
+    else set.delete(nodeId)
+    store.hidden = [...set]
+    await orca.storage.set(K_HIDDEN, jsonSafe(store.hidden))
+    await audit('node.hide', `${hidden ? '隐藏' : '显示'} ${nodeId}`)
+    void refresh(true)
+    return { ok: true, hidden: store.hidden }
+  })
+
+  // Real deletion, per node kind: drafts/offers are canvas-local; a worktree goes through
+  // Orca's own `worktree rm`, which refuses (without --force) when work is uncommitted.
+  // The panel confirms the name in its dialog before calling; the id is exact.
+  orca.panels.handle('node.delete', async ({ nodeId }) => {
+    await ensureLoaded()
+    if (!lastSnapshot) await build()
+    const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
+    if (!node) return { ok: false, reason: '节点不存在，可能已被删除' }
+    if (node.source === 'draft') {
+      store.drafts = store.drafts.filter((d) => d.id !== nodeId)
+      delete store.notes[nodeId]
+      delete store.views[nodeId]
+      delete store.stepLists[nodeId]
+      store.edges = store.edges.filter((e) => e.from !== nodeId && e.to !== nodeId)
+      await orca.storage.set(K_DRAFTS, jsonSafe(store.drafts))
+      await orca.storage.set(K_EDGES, jsonSafe(store.edges))
+      await orca.storage.set(K_NOTES, jsonSafe(store.notes))
+      await orca.storage.set(K_VIEWS, jsonSafe(store.views))
+      await orca.storage.set(K_STEPS, jsonSafe(store.stepLists))
+      await audit('node.delete', `草稿 ${node.name} 已删除`)
+      void refresh(true)
+      return { ok: true }
+    }
+    if (node.source === 'offer') {
+      store.offers = store.offers.filter((o) => `offer:${o.key}` !== nodeId)
+      delete store.layout[nodeId]
+      await orca.storage.set(K_OFFERS, jsonSafe(store.offers))
+      await orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
+      await audit('node.delete', `${node.name}：占位记录已移除（Orca 卡片仍在 Bot 会话中）`)
+      void refresh(true)
+      return { ok: true }
+    }
+    if (!node.worktreeId) return { ok: false, reason: '该 Bot 由 Orca 管理，请在 Orca 的 Bot 管理里删除' }
+    const r = await testHooks.deps.run(['worktree', 'rm', '--worktree', node.worktreeId], 60_000)
+    if (!r.ok) {
+      const hint = r.code === 'worktree_uncommitted_changes' || /uncommitted|未提交/.test(r.message ?? '') ? '（有未提交改动：请先处理，或在 Orca 里强制删除）' : ''
+      return { ok: false, reason: `Orca 拒绝删除：${r.message || r.code}${hint}` }
+    }
+    store.edges = store.edges.filter((e) => e.from !== nodeId && e.to !== nodeId)
+    delete store.layout[nodeId]
+    delete store.views[nodeId]
+    delete store.notes[nodeId]
+    store.groups = store.groups.map((g) => ({ ...g, members: g.members.filter((m) => m !== nodeId) }))
+    await orca.storage.set(K_EDGES, jsonSafe(store.edges))
+    await orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
+    await orca.storage.set(K_VIEWS, jsonSafe(store.views))
+    await orca.storage.set(K_NOTES, jsonSafe(store.notes))
+    await orca.storage.set(K_GROUPS, jsonSafe(store.groups))
+    await audit('node.delete', `工作区 ${node.name} 已由 Orca 删除`)
+    void refresh(true)
+    return { ok: true }
+  })
+
+  // ---- preset templates made by the person (需求 6) ----
+  orca.panels.handle('canvas.templateSave', async ({ name, purpose, steps }) => {
+    await ensureLoaded()
+    const title = String(name ?? '').trim()
+    if (!title) return { ok: false, reason: '模板名称不能为空' }
+    const id = `user:${Date.now().toString(36)}`
+    store.userTpls.push({
+      id,
+      name: title,
+      purpose: String(purpose ?? '').trim(),
+      steps: (Array.isArray(steps) ? steps : []).map((s) => String(s).trim()).filter(Boolean).slice(0, 40),
+      createdAt: Date.now(),
+    })
+    await orca.storage.set(K_USER_TPLS, jsonSafe(store.userTpls))
+    await audit('template.save', title)
+    return { ok: true, id }
+  })
+
+  orca.panels.handle('canvas.templateDelete', async ({ id }) => {
+    await ensureLoaded()
+    if (TEMPLATES.some((t) => t.id === id)) return { ok: false, reason: '内置模板不可删除' }
+    const removed = store.userTpls.find((t) => t.id === id)
+    if (!removed) return { ok: false, reason: '模板不存在，可能已被删除' }
+    store.userTpls = store.userTpls.filter((t) => t.id !== id)
+    await orca.storage.set(K_USER_TPLS, jsonSafe(store.userTpls))
+    await audit('template.delete', removed.name)
+    return { ok: true }
+  })
+
+  orca.panels.handle('canvas.groupSave', async ({ id, name, members }) => {
+    await ensureLoaded()
+    const saved = id && store.groups.some((g) => g.id === id) ? id : `group:${Date.now().toString(36)}`
+    if (store.groups.some((g) => g.id === saved)) {
+      store.groups = store.groups.map((g) => (g.id === saved ? { ...g, name, members } : g))
+    } else {
+      store.groups.push({ id: saved, name, members })
+    }
+    await orca.storage.set(K_GROUPS, jsonSafe(store.groups))
+    await audit(id ? 'group.update' : 'group.save', `${name}（${members.length} 个节点）`)
+    void refresh(true)
+    return { ok: true, id: saved } as const
+  })
+
+  orca.panels.handle('canvas.groupDelete', async ({ id }) => {
+    await ensureLoaded()
+    const g = store.groups.find((x) => x.id === id)
+    store.groups = store.groups.filter((x) => x.id !== id)
+    await orca.storage.set(K_GROUPS, jsonSafe(store.groups))
+    if (g) await audit('group.delete', g.name)
+    void refresh(true)
+    return { ok: true } as const
+  })
+
+  orca.panels.handle('todo.resolve', async ({ id, resolution }) => {
+    const gateId = id.startsWith('gate:') ? id.slice(5) : id
+    const r = await testHooks.deps.run(['orchestration', 'gate-resolve', '--id', gateId, '--resolution', resolution], 15_000)
+    if (!r.ok) return { ok: false, reason: r.message || r.code }
+    await audit('todo.resolve', `${gateId}：${resolution}`)
+    scheduleRefresh()
+    return { ok: true }
+  })
+
+  orca.panels.handle('todo.reply', async ({ nodeId, text }) => {
+    if (!lastSnapshot) await build()
+    const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
+    if (!node) return { ok: false, reason: '节点不存在，请刷新' }
+    if (!node.sessionId) {
+      return { ok: false, reason: '该节点是终端 Agent：画布不替代终端，请用“打开工作区”在终端里回复' }
+    }
+    const r = await testHooks.deps.run(['agent', 'send', node.sessionId, text], 15_000)
+    if (!r.ok) return { ok: false, reason: r.message || r.code }
+    await audit('todo.reply', `${node.name}：${text.slice(0, 60)}`)
+    scheduleRefresh()
+    return { ok: true }
+  })
+
+  orca.panels.handle('node.focus', async ({ nodeId }) => {
+    if (!lastSnapshot) await build()
+    const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
+    if (!node) return { ok: false, reason: '节点不存在' }
+    if (!node.worktreeId) return { ok: false, reason: '该 Bot 还没有工作区；接受创建卡片后即可打开' }
+    try {
+      await orca.host.call('workspace.open', { workspaceId: node.worktreeId })
+      return { ok: true }
+    } catch (error) {
+      // Older/remote hosts: ask the owning host to wake the worktree instead.
+      const r = await testHooks.deps.run(['worktree', 'activate', '--worktree', node.worktreeId], 20_000)
+      if (r.ok) return { ok: true }
+      return { ok: false, reason: errorMessage(error) }
+    }
+  })
+
+  orca.panels.handle('node.create', async ({ kind, name, purpose, agent, projectId, hostId, template, x, y }) => {
+    await ensureLoaded()
+    const key = `of_${Date.now().toString(36)}`
+    if (kind === 'bot') {
+      // Creation stays in Orca's own flow: the create card is posted and the person confirms
+      // it there. The canvas only marks the pending offer at the drop position (doc §6 权限沿用).
+      const args = ['bot', 'create', '--offer', '--name', name, '--purpose', purpose]
+      if (agent) args.push('--agent', agent)
+      if (template) args.push('--template', template)
+      const r = await testHooks.deps.run<Record<string, unknown>>(args, 20_000)
+      if (!r.ok) return { ok: false, reason: `创建卡片未能发出：${r.message || r.code}` }
+      // A checklist rides along with the card — builtin or person-made templates both qualify;
+      // the ticks later drive the node's progress bar (需求 4/5, 选择 C).
+      const tplSteps = TEMPLATES.find((t) => t.id === template)?.steps ?? store.userTpls.find((t) => t.id === template)?.steps
+      store.offers.push({
+        key,
+        name,
+        purpose,
+        agent: agent ?? null,
+        template: template ?? null,
+        createdAt: Date.now(),
+        steps: tplSteps?.map((s) => ({ text: s, done: false })),
+      })
+      await orca.storage.set(K_OFFERS, jsonSafe(store.offers))
+      if (x != null && y != null) {
+        store.layout[`offer:${key}`] = { x, y }
+        await orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
+      }
+      await audit('bot.create-offer', `${name}（等待确认）`)
+      scheduleRefresh()
+      return { ok: true, pendingCard: true, key }
+    }
+    if (!projectId) return { ok: false, reason: '请选择项目（Git worktree 需要一个项目）' }
+    const args = ['worktree', 'create', '--name', name, '--project', projectId]
+    if (hostId) args.push('--host', hostId)
+    if (agent) args.push('--agent', agent)
+    if (purpose) args.push('--prompt', purpose)
+    const r = await testHooks.deps.run<{ workspaceId?: string }>(args, 90_000)
+    if (!r.ok) return { ok: false, reason: r.message || r.code }
+    const worktreeId = r.result.workspaceId ?? ''
+    if (worktreeId && x != null && y != null) {
+      store.layout[worktreeId] = { x, y }
+      await orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
+    }
+    await audit('worktree.create', `${name}${agent ? ` @ ${agent}` : ''}`)
+    scheduleRefresh()
+    return { ok: true, worktreeId }
+  })
+
+  orca.panels.handle('node.rerun', async ({ nodeId, mode }) => {
+    if (!lastSnapshot) await build()
+    const snapshot = lastSnapshot
+    if (!snapshot) return { ok: false, reason: '请先刷新' }
+    const targets = mode === 'self' ? [nodeId] : downstreamOf(snapshot, nodeId)
+    const queued: string[] = []
+    for (const id of targets) {
+      const node = snapshot.nodes.find((n) => n.id === id)
+      if (!node?.worktreeId || !node.agent) continue
+      if (node.state === 'running') continue // never stack a second run on a live agent
+      try {
+        await orca.host.call('agent.launch', { workspaceId: node.worktreeId, agent: node.agent })
+        queued.push(node.name)
+      } catch (error) {
+        orca.panels.post('canvas.error', { action: 'node.rerun', reason: `${node.name}: ${errorMessage(error)}` })
+      }
+    }
+    await audit('node.rerun', `${mode === 'self' ? '重跑' : '重跑下游'} ${nodeId} → ${queued.join('、') || '无'}`)
+    scheduleRefresh()
+    return { ok: queued.length > 0, reason: queued.length ? undefined : '没有可重跑的节点（可能正在运行或缺少 Agent）', queued }
+  })
+
+  orca.panels.handle('node.trigger', async ({ nodeId, schedule, name }) => {
+    if (!lastSnapshot) await build()
+    const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
+    if (!node?.worktreeId) return { ok: false, reason: '定时触发需要一个工作区；Bot 占位节点无法设置' }
+    if (schedule === null) {
+      const list = await orca.host.call('automation.list').catch(() => null)
+      if (!list) return { ok: false, reason: '无法读取自动化列表' }
+      for (const a of list.automations) {
+        if (a.workspaceId === node.worktreeId && a.createdByThisPlugin) {
+          await orca.host.call('automation.delete', { automationId: a.id }).catch(() => undefined)
+        }
+      }
+      await audit('node.trigger', `清除 ${node.name} 的画布定时触发`)
+      scheduleRefresh()
+      return { ok: true }
+    }
+    if (!node.agent) return { ok: false, reason: '节点没有可启动的 Agent，无法定时唤醒' }
+    const automationName = name ?? `画布定时 · ${node.name}`
+    try {
+      await orca.host.call('automation.create', {
+        name: automationName,
+        prompt: `按你的职责继续推进当前任务（画布定时触发：${automationName}）。`,
+        agent: node.agent,
+        workspaceId: node.worktreeId,
+        schedule,
+      })
+    } catch (error) {
+      return { ok: false, reason: errorMessage(error) }
+    }
+    await audit('node.trigger', `${node.name} 定时 ${schedule}`)
+    scheduleRefresh()
+    return { ok: true }
+  })
+
+  orca.panels.handle('canvas.templates', async () => {
+    await ensureLoaded()
+    // A saved group drops back onto the canvas to re-create its nodes (doc P1-14).
+    const fromGroups: CanvasTemplate[] = store.groups.map((g) => ({
+      id: g.id,
+      kind: 'group' as const,
+      name: `流程：${g.name}`,
+      purpose: `可复用流程分组，含 ${g.members.length} 个节点`,
+      steps: g.members,
+      members: g.members.map((nodeId) => {
+        const live = lastSnapshot?.nodes.find((n) => n.id === nodeId)
+        return { name: live?.name ?? nodeId, purpose: live?.purpose, agent: live?.agent ?? null }
+      }),
+    }))
+    const fromUser: CanvasTemplate[] = store.userTpls.map((t) => ({
+      id: t.id,
+      kind: 'user' as const,
+      name: t.name,
+      purpose: t.purpose,
+      steps: t.steps,
+    }))
+    return { templates: [...TEMPLATES, ...fromGroups, ...store.flows, ...fromUser] }
+  })
+
+  // Tick a create card's checklist; the ticks live on the offer until Orca's own bot takes over.
+  orca.panels.handle('offer.steps', async ({ key, done }) => {
+    await ensureLoaded()
+    store.offers = store.offers.map((o) =>
+      o.key === key && o.steps ? { ...o, steps: o.steps.map((s, i) => ({ ...s, done: done.includes(i) })) } : o
+    )
+    await orca.storage.set(K_OFFERS, jsonSafe(store.offers))
+    return { ok: true }
+  })
+
+  // Import a flow file (from 导出流程): stored as a reusable flow template, no nodes created yet.
+  orca.panels.handle('flow.import', async ({ name, members, edges }) => {
+    await ensureLoaded()
+    if (!name || members.length === 0) return { ok: false, reason: '导入内容缺少名称或节点' }
+    const id = `flow:${Date.now().toString(36)}`
+    store.flows.push({
+      id,
+      kind: 'flow',
+      name,
+      purpose: `导入的流程，含 ${members.length} 个节点`,
+      steps: members.map((m) => m.name),
+      members,
+      flowEdges: edges,
+    })
+    await orca.storage.set(K_FLOWS, jsonSafe(store.flows))
+    await audit('flow.import', `${name}（${members.length} 个节点）`)
+    return { ok: true, id }
+  })
+
+  // Drop a flow template: one create card per member, laid out in a grid around the drop point.
+  orca.panels.handle('flow.drop', async ({ id, x, y }) => {
+    await ensureLoaded()
+    const flow = store.flows.find((f) => f.id === id) ?? store.groups.map(groupAsFlow).find((f) => f.id === id)
+    if (!flow?.members || flow.members.length === 0) return { ok: false, created: 0, reason: '该流程没有可创建的节点' }
+    let created = 0
+    for (let i = 0; i < flow.members.length; i++) {
+      const member = flow.members[i]
+      const key = `of_${Date.now().toString(36)}_${i}`
+      const args = ['bot', 'create', '--offer', '--name', member.name, '--purpose', member.purpose ?? flow.purpose]
+      if (member.agent) args.push('--agent', member.agent)
+      const r = await testHooks.deps.run<Record<string, unknown>>(args, 20_000)
+      if (!r.ok) continue // one failed member must not abort the whole flow
+      store.offers.push({ key, name: member.name, purpose: member.purpose ?? flow.purpose, agent: member.agent ?? null, createdAt: Date.now() })
+      store.layout[`offer:${key}`] = { x: x + (i % 3) * 260, y: y + Math.floor(i / 3) * 170 }
+      created++
+    }
+    if (created === 0) return { ok: false, created: 0, reason: '未能发出任何创建卡片，请确认 Orca 正在运行' }
+    await orca.storage.set(K_OFFERS, jsonSafe(store.offers))
+    await orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
+    await audit('flow.drop', `${flow.name} → ${created} 张创建卡片`)
+    scheduleRefresh()
+    return { ok: true, created }
+  })
+
+  function groupAsFlow(g: CanvasGroup): CanvasTemplate {
+    return {
+      id: g.id,
+      kind: 'group',
+      name: `流程：${g.name}`,
+      purpose: `可复用流程分组，含 ${g.members.length} 个节点`,
+      steps: g.members,
+      members: g.members.map((nodeId) => {
+        const live = lastSnapshot?.nodes.find((n) => n.id === nodeId)
+        return { name: live?.name ?? nodeId, purpose: live?.purpose, agent: live?.agent ?? null }
+      }),
+    }
+  }
+
+  orca.panels.handle('canvas.audit', async () => {
+    await ensureLoaded()
+    return { audit: store.audit }
+  })
+
+  // Log overview: the workspace's terminals, newest tail of each (bounded, doc P0-3).
+  orca.panels.handle('node.log', async ({ nodeId, maxLines = 40 }) => {
+    if (!lastSnapshot) await build()
+    const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
+    if (!node?.worktreeId) return { lines: [], reason: '该节点没有工作区终端' }
+    try {
+      const listing = await orca.host.call('terminal.list', { workspaceId: node.worktreeId })
+      const tails = await Promise.all(
+        listing.terminals.slice(0, 3).map(async (t) => {
+          try {
+            const out = await orca.host.call('terminal.read', { terminalId: t.id, maxLines })
+            return `── ${t.title ?? t.id} ──\n${out.lines.join('\n')}`
+          } catch {
+            return ''
+          }
+        })
+      )
+      const lines = tails.filter((x) => x).join('\n').split('\n')
+      return { lines: lines.slice(-maxLines * 3) }
+    } catch (error) {
+      return { lines: [], reason: errorMessage(error) }
+    }
+  })
+
+  // 项目接入画布: `orca repo add --path` 注册现有目录为项目（Orca 自己的登记通道）。
+  orca.panels.handle('project.add', async ({ path }) => {
+    const p = String(path ?? '').trim()
+    if (!p) return { ok: false, reason: '请填写项目路径' }
+    const r = await testHooks.deps.run<{ repo?: { displayName?: string; name?: string } }>(
+      ['repo', 'add', '--path', p, '--json'],
+      60_000,
+    )
+    if (!r.ok) return { ok: false, reason: r.message || r.code }
+    // `orca repo add --json` answers { result: { repo: { displayName, ... } } }.
+    const name = r.result?.repo?.displayName ?? r.result?.repo?.name ?? p
+    await audit('project.add', p)
+    scheduleRefresh()
+    return { ok: true, name }
+  })
+
+  // A bot's own files are the source of truth for duty and memory (doc §3: no second ledger).
+  // The worker runs on the desktop as the user, so it reads and writes Orca's bot folder.
+  orca.panels.handle('bot.file', async ({ bot, file, text }) => {
+    const node = lastSnapshot?.nodes.find((n) => n.bot === bot)
+    const dir = node?.path
+    if (!dir) return { ok: false, reason: '找不到该 Bot 的目录（需要 Bot 的工作区节点）' }
+    const target = `${dir}/${file}.md`
+    if (text === undefined) {
+      try {
+        return { ok: true, text: await readFile(target, 'utf8') }
+      } catch (error) {
+        return { ok: false, reason: errorMessage(error) }
+      }
+    }
+    try {
+      await writeFile(target, text, 'utf8')
+    } catch (error) {
+      return { ok: false, reason: errorMessage(error) }
+    }
+    await audit('bot.file', `${bot}/${file}.md 已更新`)
+    scheduleRefresh()
+    return { ok: true }
+  })
+
+  orca.panels.handle('canvas.patch', async ({ layout, edges, groups }) => {
+    await ensureLoaded()
+    if (layout) {
+      store.layout = layout
+      await orca.storage.set(K_LAYOUT, jsonSafe(layout))
+    }
+    if (edges) {
+      store.edges = edges
+      await orca.storage.set(K_EDGES, jsonSafe(edges))
+    }
+    if (groups) {
+      store.groups = groups
+      await orca.storage.set(K_GROUPS, jsonSafe(groups))
+    }
+    void refresh(true)
+    return { ok: true } as const
+  })
+
+  // Canvas fullscreen borrows Orca's own chrome toggle (host API `commands.run`): the person
+  // pointed at the left sidebar and asked for it gone. Left only — `toggle` flips whatever
+  // state a sidebar is in, so touching one they had already closed would open it instead.
+  const CHROME_TOGGLES = ['sidebar.left.toggle'] as const
+  orca.panels.handle('canvas.chrome', async ({ hide }) => {
+    if (hide) {
+      if (hiddenChrome.length > 0) return { ok: true } as const
+      const ran: string[] = []
+      for (const action of CHROME_TOGGLES) {
+        const r = await orca.host.call('commands.run', { action }).catch(() => null)
+        if (r) ran.push(action)
+      }
+      hiddenChrome = ran
+      if (ran.length === 0) return { ok: false, reason: 'Orca 未接受隐藏侧边栏的命令' }
+      return { ok: true } as const
+    }
+    const restore = [...hiddenChrome].reverse()
+    hiddenChrome = []
+    for (const action of restore) {
+      await orca.host.call('commands.run', { action: action as (typeof CHROME_TOGGLES)[number] }).catch(() => undefined)
+    }
+    return { ok: true } as const
+  })
+
+  workerApi = orca
+
+  // First paint: warm the snapshot so the panel's first request answers fast.
+  void refresh(false).catch((error) => orca.log(`first refresh failed: ${errorMessage(error)}`))
+}
+
+/** Orca awaits this (≤2s) before unloading the worker: never leave its sidebars hidden. */
+export async function deactivate(): Promise<void> {
+  const orca = workerApi
+  const restore = [...hiddenChrome].reverse()
+  hiddenChrome = []
+  if (!orca) return
+  for (const action of restore) {
+    await orca.host.call('commands.run', { action: action as 'sidebar.left.toggle' }).catch(() => undefined)
+  }
+}
+
+function downstreamOf(snapshot: Snapshot, startId: string): string[] {
+  const out = new Map<string, string[]>()
+  for (const e of snapshot.edges) {
+    const list = out.get(e.from)
+    if (list) list.push(e.to)
+    else out.set(e.from, [e.to])
+  }
+  const seen = new Set<string>([startId])
+  const stack = [startId]
+  while (stack.length) {
+    for (const next of out.get(stack.pop() as string) ?? []) {
+      if (!seen.has(next)) {
+        seen.add(next)
+        stack.push(next)
+      }
+    }
+  }
+  seen.delete(startId)
+  return [...seen]
+}

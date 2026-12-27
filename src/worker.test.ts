@@ -1,0 +1,251 @@
+// The worker's activate() runs against a mock host with fixture data: the scene must come out
+// right without ever touching the real Orca (deps are swapped through testHooks).
+import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import * as main from './worker.ts'
+import type { CanvasStatePayload } from './model.ts'
+
+function host() {
+  return mockHost({
+    storage: { layout: {}, edges: [], groups: [], offers: [], audit: [], flows: [] },
+    settings: { notifyOnAttention: false },
+  })
+}
+
+function fixture() {
+  main.testHooks.deps = {
+    run: async () => ({ ok: false, code: 'cli_missing', message: 'mock: 无 CLI' }),
+    worktreePs: async () => [
+      {
+        worktreeId: 'wt-1',
+        hostId: 'local',
+        displayName: '上游任务',
+        repo: 'demo',
+        path: 'C:/demo',
+        branch: 'main',
+        agents: [{ state: 'done', agentType: 'omp', lastAssistantMessage: '做完了', mainAgent: { state: 'done', outcome: 'success' } }],
+        linkedPR: 'https://github.com/demo/demo/pull/7',
+      },
+      {
+        worktreeId: 'wt-2',
+        hostId: 'local',
+        displayName: '下游任务',
+        parentWorktreeId: 'wt-1',
+        agents: [{ state: 'blocked', agentType: 'omp', lastAssistantMessage: '需要确认方案 A 还是 B', orcaSessionId: 'e1', conversationName: '下游任务' }],
+      },
+      {
+        worktreeId: 'wt-3',
+        hostId: 'ssh:far',
+        displayName: '远程任务',
+        agents: [{ state: 'working', agentType: 'codex' }],
+      },
+    ],
+    botList: async () => [{ id: 'b1', name: '审查员', agent: 'claude', specialty: '审查代码' }],
+    hostList: async () => [
+      { id: 'local', name: '本机', kind: 'local', connected: true },
+      { id: 'ssh:far', name: 'far', kind: 'ssh', connected: false },
+    ],
+    automations: async () => [{ id: 'a1', name: '每天', workspaceId: 'wt-1', nextRunAt: 123, enabled: true }],
+    pendingGates: async () => [],
+    agentsInstalled: async () => ['omp', 'claude'],
+    projects: async () => [{ id: 'p1', name: 'demo' }],
+  }
+}
+
+async function state(worker: Awaited<ReturnType<typeof mountWorker>>): Promise<CanvasStatePayload> {
+  return (await worker.request('canvas.state')) as CanvasStatePayload
+}
+
+test('worktrees become nodes with parent edges, offline marks, and a blocked todo', async () => {
+  fixture()
+  const worker = await mountWorker(main, { host: host() })
+  const payload = await state(worker)
+  const nodes = new Map(payload.snapshot.nodes.map((n) => [n.id, n]))
+  assert.equal(nodes.size, 4, 'three worktrees + one bot without a worktree')
+  const upstream = nodes.get('wt-1')
+  assert.equal(upstream?.state, 'done')
+  assert.equal(upstream?.nextWakeAt, 123, 'the automation wakes this workspace')
+  assert.deepEqual(upstream?.links, ['https://github.com/demo/demo/pull/7'])
+  const downstream = nodes.get('wt-2')
+  assert.equal(downstream?.state, 'attention', 'a blocked agent needs the person')
+  assert.equal(downstream?.todoCount, 1)
+  const remote = nodes.get('wt-3')
+  assert.equal(remote?.state, 'offline', 'a disconnected host marks the node offline, never removes it')
+  const bot = nodes.get('bot:审查员')
+  assert.equal(bot?.source, 'bot')
+  const edge = payload.snapshot.edges.find((e) => e.from === 'wt-1' && e.to === 'wt-2')
+  assert.equal(edge?.kind, 'orchestration')
+  assert.equal(payload.snapshot.todos.length, 1)
+  assert.equal(payload.snapshot.todos[0]?.nodeId, 'wt-2')
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('manual edges are refused when they would close a cycle', async () => {
+  fixture()
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  const ok = await worker.request('canvas.edgeAdd', { from: 'wt-1', to: 'wt-3' })
+  assert.equal(ok.ok, true)
+  const back = await worker.request('canvas.edgeAdd', { from: 'wt-3', to: 'wt-1' })
+  assert.equal(back.ok, false, 'reverse of an existing edge is a cycle')
+  assert.ok(String(back.reason).length > 4, 'the refusal names a reason the person can act on')
+  const self = await worker.request('canvas.edgeAdd', { from: 'wt-1', to: 'wt-1' })
+  assert.equal(self.ok, false)
+  const missing = await worker.request('canvas.edgeAdd', { from: 'wt-1', to: 'gone' })
+  assert.equal(missing.ok, false)
+  await worker.deactivate()
+})
+
+test('layout and groups persist so a reopen restores positions', async () => {
+  fixture()
+  const h = host()
+  const worker = await mountWorker(main, { host: h })
+  await state(worker)
+  await worker.request('canvas.layout', { layout: { 'wt-1': { x: 40, y: 90 } } })
+  const second = await mountWorker(main, { host: h })
+  const payload = await state(second)
+  assert.deepEqual(payload.layout['wt-1'], { x: 40, y: 90 })
+  await worker.deactivate()
+  await second.deactivate()
+})
+
+test('bot creation goes through Orca and shows a pending offer until it exists', async () => {
+  fixture()
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  const created = await worker.request('node.create', { kind: 'bot', name: '新员工', purpose: '做测试', x: 10, y: 20 })
+  // The CLI is not available inside the mock host test: the request must fail with a reason,
+  // never invent a node. Orca itself answers ok with a create card.
+  assert.equal(created.ok, false)
+  assert.ok(String(created.reason).length > 0)
+  await worker.deactivate()
+})
+
+test('a gate lands in the inbox even when no node matches', async () => {
+  main.testHooks.deps = {
+    run: async () => ({ ok: false, code: 'cli_missing', message: 'mock: 无 CLI' }),
+    worktreePs: async () => [{ worktreeId: 'wt-1', hostId: 'local', displayName: '甲', agents: [] }],
+    botList: async () => [],
+    hostList: async () => [{ id: 'local', name: '本机', kind: 'local', connected: true }],
+    automations: async () => [],
+    pendingGates: async () => [{ id: 'g1', question: '要不要发布？', options: ['发', '不发'], runId: 'run_1' }],
+    agentsInstalled: async () => [],
+    projects: async () => [],
+  }
+  const worker = await mountWorker(main, { host: host() })
+  const payload = await state(worker)
+  const todo = payload.snapshot.todos.find((t) => t.id === 'gate:g1')
+  assert.equal(todo?.kind, 'gate')
+  assert.deepEqual(todo?.options, ['发', '不发'])
+  await worker.deactivate()
+})
+
+test('the refresh command reports the canvas without throwing when the CLI is absent', async () => {
+  fixture()
+  const worker = await mountWorker(main, { host: host() })
+  const text = await worker.command('agent-canvas.refresh', undefined)
+  assert.match(String(text), /个节点/)
+  await worker.deactivate()
+})
+
+test('draft nodes live in canvas storage and vanish on delete, never faking a task', async () => {
+  fixture()
+  const h = host()
+  const worker = await mountWorker(main, { host: h })
+  await state(worker)
+  const added = await worker.request('node.draftAdd', { name: '想法草稿', x: 12, y: 34 })
+  assert.equal(added.ok, true)
+  const draftId = String(added.id)
+  const payload = await state(worker)
+  const draft = payload.snapshot.nodes.find((n) => n.id === draftId)
+  assert.equal(draft?.source, 'draft')
+  assert.equal(draft?.draft, true, 'the panel needs the flag to draw it as a draft')
+  assert.equal(draft?.state, 'idle', 'a draft never claims a task state')
+  assert.deepEqual(payload.layout[draftId], { x: 12, y: 34 }, 'it lands where it was dropped')
+
+  const deleted = await worker.request('node.delete', { nodeId: draftId })
+  assert.equal(deleted.ok, true)
+  const after = await state(worker)
+  assert.ok(!after.snapshot.nodes.some((n) => n.id === draftId))
+  await worker.deactivate()
+})
+
+test('manual edges refuse an empty label and keep the written one', async () => {
+  fixture()
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  const added = await worker.request('canvas.edgeAdd', { from: 'wt-3', to: 'bot:审查员' })
+  assert.equal(added.ok, true)
+  const empty = await worker.request('canvas.edgeLabel', { id: 'manual:wt-3->bot:审查员', label: '   ' })
+  assert.equal(empty.ok, false, 'the edge must not silently exist without content')
+  const saved = await worker.request('canvas.edgeLabel', { id: 'manual:wt-3->bot:审查员', label: '把审查结论交给下游' })
+  assert.equal(saved.ok, true)
+  const payload = await state(worker)
+  const edge = payload.snapshot.edges.find((e) => e.id === 'manual:wt-3->bot:审查员')
+  assert.equal(edge?.label, '把审查结论交给下游')
+  await worker.deactivate()
+})
+
+test('project.add registers a path through orca repo add --path', async () => {
+  fixture()
+  const calls: string[][] = []
+  main.testHooks.deps.run = async (args: string[]) => {
+    calls.push(args)
+    // the real CLI shape: { result: { repo: { displayName } } }
+    return { ok: true, result: { repo: { displayName: 'my-app' } } } as never
+  }
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  const empty = await worker.request('project.add', { path: '  ' })
+  assert.equal(empty.ok, false, 'a blank path is refused before touching the CLI')
+  assert.equal(calls.length, 0)
+  const added = await worker.request('project.add', { path: 'C:/repos/my-app' })
+  assert.equal(added.ok, true)
+  assert.equal(added.name, 'my-app')
+  assert.deepEqual(calls.at(-1), ['repo', 'add', '--path', 'C:/repos/my-app', '--json'])
+  await worker.deactivate()
+})
+
+test('project.add reports the CLI refusal instead of pretending success', async () => {
+  fixture()
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  const added = await worker.request('project.add', { path: 'C:/nope' })
+  assert.equal(added.ok, false, 'the fixture CLI always fails; the reason must surface')
+  assert.ok(String(added.reason).length > 0)
+  await worker.deactivate()
+})
+test('checklist ticks drive the progress and persist across reloads', async () => {
+  fixture()
+  const h = host()
+  const worker = await mountWorker(main, { host: h })
+  await state(worker)
+  await worker.request('canvas.steps', { nodeId: 'wt-1', steps: [{ text: '步骤一', done: false }, { text: '步骤二', done: true }] })
+  const payload = await state(worker)
+  assert.deepEqual(payload.stepLists['wt-1'], [{ text: '步骤一', done: false }, { text: '步骤二', done: true }])
+  const second = await mountWorker(main, { host: h })
+  const reloaded = await state(second)
+  assert.equal(reloaded.snapshot.nodes.find((n) => n.id === 'wt-1')?.steps?.filter((s) => s.done).length, 1)
+  await worker.deactivate()
+  await second.deactivate()
+})
+
+test('user templates save and delete; builtin ones refuse deletion', async () => {
+  fixture()
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  const saved = await worker.request('canvas.templateSave', { name: '我的流程', purpose: '回归测试', steps: ['跑测试', '归档'] })
+  assert.equal(saved.ok, true)
+  const tplId = String(saved.id)
+  const list = await worker.request('canvas.templates')
+  const mine = list.templates.find((t) => t.id === tplId)
+  assert.equal(mine?.kind, 'user')
+  assert.deepEqual(mine?.steps, ['跑测试', '归档'])
+  const builtin = await worker.request('canvas.templateDelete', { id: 'pr-review' })
+  assert.equal(builtin.ok, false)
+  const gone = await worker.request('canvas.templateDelete', { id: tplId })
+  assert.equal(gone.ok, true)
+  const after = await worker.request('canvas.templates')
+  assert.ok(!after.templates.some((t) => t.id === tplId))
+  await worker.deactivate()
+})

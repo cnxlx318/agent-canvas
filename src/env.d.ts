@@ -1,0 +1,37 @@
+// Minimal ambient declarations for the handful of Node APIs the worker touches, so the plugin
+// type-checks with `npx tsc` without a node_modules install. Only what src/ actually imports.
+declare module 'node:child_process' {
+  export interface ExecFileError extends Error {
+    code?: string
+  }
+  export function execFile(
+    file: string,
+    args: readonly string[],
+    options: {
+      windowsHide?: boolean
+      maxBuffer?: number
+      timeout?: number
+      shell?: boolean | string
+    },
+    callback: (error: ExecFileError | null, stdout: string, stderr: string) => void
+  ): void
+}
+
+declare module 'node:fs' {
+  export function existsSync(path: string): boolean
+}
+
+declare module 'node:fs/promises' {
+  export function readFile(path: string, encoding: 'utf8'): Promise<string>
+  export function writeFile(path: string, data: string, encoding: 'utf8'): Promise<void>
+}
+
+declare var process: {
+  platform: string
+  execPath?: string
+  env: Record<string, string | undefined>
+}
+
+interface PromiseConstructor {
+  withResolvers<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (reason?: unknown) => void }
+}

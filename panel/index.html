@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>无限画布</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <header class="topbar" role="toolbar" aria-label="画布工具栏">
+        <button id="btnSide" class="ghost side-toggle" aria-label="展开待办与模板" aria-expanded="false" title="待办 / 模板">☰</button>
+        <span class="brand" id="brand">⬡ 无限画布</span>
+        <input id="search" class="search" type="search" aria-label="按名称或职责搜索节点" placeholder="搜索节点…" />
+        <select id="filterState" aria-label="按状态过滤">
+          <option value="">全部状态</option>
+        </select>
+        <select id="filterHost" aria-label="按机器过滤">
+          <option value="">全部机器</option>
+        </select>
+        <select id="filterAgent" aria-label="按 Agent 过滤">
+          <option value="">全部 Agent</option>
+        </select>
+        <div class="spacer"></div>
+        <button id="btnUndo" class="ghost" aria-label="撤销（Ctrl+Z）" title="撤销 Ctrl+Z">↩</button>
+        <button id="btnRedo" class="ghost" aria-label="重做（Ctrl+Y）" title="重做 Ctrl+Y">↪</button>
+        <button id="btnLayout" class="ghost" aria-label="自动排布（L）" title="自动排布 L">▦</button>
+        <button id="btnNew" class="primary" aria-label="新建节点（N）" title="新建 N">＋ 新建</button>
+        <button id="btnRefresh" class="ghost" aria-label="刷新" title="刷新 F5">⟳</button>
+        <button id="btnHelp" class="ghost" aria-label="帮助与快捷键（?）" title="帮助 ?">?</button>
+        <button id="btnMax" class="ghost" aria-label="最大化面板" title="最大化面板（填满视图）">⤢</button>
+        <button id="btnFull" class="ghost" aria-label="全屏（F11/Esc 退出）" title="全屏运行">⛶</button>
+      </header>
+
+      <div class="immersive-bar" id="immersiveBar" hidden>
+        <button id="immSide" class="ghost" aria-label="打开待办与模板" title="待办 / 模板">☰</button>
+        <button id="immExit" class="ghost" aria-label="退出画布全屏（Esc）" title="退出全屏 Esc">✕</button>
+      </div>
+
+      <aside class="side" id="side">
+        <div class="side-sec">
+          <div class="side-head">
+            <span id="lblInbox">待办</span>
+            <span class="badge" id="todoCount">0</span>
+          </div>
+          <div class="side-body" id="inbox" aria-label="待办列表"></div>
+          <div class="inbox-actions">
+            <button id="btnBatch" class="ghost small" disabled>批量处理</button>
+            <button id="btnInboxAll" class="ghost small">全选待办</button>
+          </div>
+        </div>
+        <div class="side-sec grow">
+          <div class="side-head"><span id="lblTemplates">模板</span></div>
+          <div class="side-body" id="templates" aria-label="模板面板"></div>
+        </div>
+        <div class="side-sec">
+          <div class="side-head">
+            <span id="lblGroups">流程分组</span>
+            <span class="badge" id="groupCount">0</span>
+          </div>
+          <div class="side-body small" id="groups" aria-label="流程分组列表"></div>
+        </div>
+      </aside>
+
+      <main class="stage" id="stage">
+        <canvas id="view" tabindex="0" role="application" aria-label="节点画布：方向键选择节点，Enter 打开详情，Delete 删除选中的手动连线"></canvas>
+
+        <div class="minimap-wrap" aria-hidden="true">
+          <canvas id="minimap" width="200" height="132"></canvas>
+        </div>
+
+        <div class="empty" id="empty" hidden>
+          <h2 id="emptyTitle">开始使用画布</h2>
+          <ol>
+            <li id="emptyStep1"><b>创建 Bot</b>：右键空白处或点“＋ 新建”，在画布上直接发起创建。</li>
+            <li id="emptyStep2"><b>建立依赖</b>：从节点右侧端口拖出连线，指定“谁的结果给谁用”。</li>
+            <li id="emptyStep3"><b>处理待办</b>：左侧“待办”列出需要你处理的事项，可就地批准或回复。</li>
+          </ol>
+          <button class="primary" id="emptyCreate">创建第一个节点</button>
+        </div>
+
+        <div class="toast" id="toast" role="status" aria-live="polite"></div>
+        <div class="warnbar" id="warnbar" hidden></div>
+      </main>
+
+      <aside class="drawer" id="drawer" hidden aria-label="节点详情"></aside>
+
+      <div class="modal" id="modal" hidden role="dialog" aria-modal="true">
+        <div class="modal-card" id="modalCard"></div>
+      </div>
+
+      <div class="ctxmenu" id="ctxmenu" hidden role="menu" aria-label="上下文菜单"></div>
+
+      <div class="help" id="help" hidden aria-label="帮助">
+        <div class="help-card">
+          <h3 id="helpTitle">快捷键</h3>
+          <ul id="helpList"></ul>
+          <button class="ghost" id="helpClose">关闭（Esc）</button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

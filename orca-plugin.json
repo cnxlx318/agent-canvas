@@ -1,0 +1,70 @@
+{
+  "$schema": "https://orca.dev/schema/plugin-manifest.json",
+  "manifestVersion": 2,
+  "id": "agent-canvas",
+  "name": "无限画布",
+  "version": "0.1.0",
+  "description": "节点式无限画布：Bot 任务的创建、依赖编排、运行状态观察与待办就地处理，支持全屏。",
+  "author": { "name": "wuxianhuabu" },
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "canvas",
+        "title": "无限画布",
+        "icon": "blocks",
+        "entry": "panel/index.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "commands": [
+      {
+        "id": "agent-canvas.refresh",
+        "title": "无限画布：刷新画布状态"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "agent-canvas.refresh",
+        "key": "Mod+Alt+C"
+      }
+    ],
+    "events": [{ "on": "agent.status.changed" }, { "on": "workspace.created" }, { "on": "workspace.removed" }],
+    "statusBarItems": [
+      {
+        "id": "attention",
+        "icon": "bell",
+        "tone": "neutral",
+        "tooltip": "无限画布：需要你处理的事项",
+        "command": "agent-canvas.refresh"
+      }
+    ],
+    "settings": [
+      {
+        "key": "notifyOnAttention",
+        "title": "新待办桌面通知",
+        "description": "节点进入“需要你处理”时发送一条桌面通知。",
+        "type": "boolean",
+        "default": true
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" },
+    { "kind": "agent:launch" },
+    { "kind": "terminal:read" },
+    { "kind": "automation:read" },
+    { "kind": "automation:write" },
+    { "kind": "notifications:show" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" }
+  ]
+}

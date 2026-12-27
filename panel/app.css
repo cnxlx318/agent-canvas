@@ -1,0 +1,731 @@
+/* The canvas wears Orca's skin: every color and font comes from the frame's --orca-* tokens. */
+:root {
+  --state-idle: var(--orca-muted-foreground);
+  --state-running: var(--orca-primary);
+  --state-waiting: var(--orca-primary);
+  --state-attention: #d97706;
+  --state-failed: var(--orca-destructive);
+  --state-done: #16a34a;
+  --state-offline: var(--orca-muted-foreground);
+  --node-w: 208px;
+  --node-h: 96px;
+  --dur: 140ms;
+}
+/* 减少动态效果 (doc §5): no transitions, no pulses. */
+html.reduce-motion {
+  --dur: 0ms;
+}
+
+* {
+  box-sizing: border-box;
+}
+/* Overlays are toggled with the `hidden` attribute; their own display rules must never win
+   over it (a `.modal { display: flex }` would otherwise leave the dialog permanently open). */
+[hidden] {
+  display: none !important;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+body {
+  font: 13px/1.45 var(--orca-font-sans, system-ui, sans-serif);
+  color: var(--orca-foreground);
+  background: var(--orca-background);
+}
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+button {
+  border-radius: var(--orca-radius, 6px);
+  border: 1px solid var(--orca-border);
+  background: var(--orca-secondary);
+  color: var(--orca-secondary-foreground);
+  padding: 4px 10px;
+  cursor: pointer;
+  transition: background var(--dur) ease, opacity var(--dur) ease;
+}
+button:hover {
+  background: var(--orca-accent);
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--orca-ring);
+  outline-offset: 1px;
+}
+button.primary {
+  background: var(--orca-primary);
+  color: var(--orca-primary-foreground);
+  border-color: transparent;
+}
+button.ghost {
+  background: transparent;
+}
+button.small {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+button.danger {
+  background: var(--orca-destructive);
+  color: var(--orca-destructive-foreground);
+  border-color: transparent;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.app {
+  position: relative;
+  display: grid;
+  grid-template-columns: 250px 1fr;
+  grid-template-rows: 44px 1fr;
+  grid-template-areas:
+    'top top'
+    'side stage';
+  height: 100%;
+}
+.app.side-hidden {
+  grid-template-columns: 0 1fr;
+}
+.app.side-hidden .side {
+  display: none;
+}
+/* Narrow panels: the sidebar becomes a slide-over so the canvas keeps the whole width. */
+@media (max-width: 760px) {
+  .app {
+    grid-template-columns: 1fr;
+    grid-template-areas:
+      'top'
+      'stage';
+  }
+  .side {
+    position: absolute;
+    top: 44px;
+    left: 0;
+    bottom: 0;
+    z-index: 18;
+    width: min(260px, 82%);
+    transform: translateX(-101%);
+    transition: transform var(--dur) ease;
+    box-shadow: 8px 0 24px rgb(0 0 0 / 20%);
+  }
+  .app.side-open .side {
+    transform: none;
+  }
+  .brand {
+    display: none;
+  }
+  .search {
+    width: 96px;
+  }
+  .topbar select {
+    max-width: 78px;
+  }
+}
+/* Panel maximize: the frame grows inside Orca, the shell stays intact. */
+.app.maximized {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: var(--orca-background);
+}
+/* Canvas fullscreen (doc: 画布必须支持全屏). Orca forbids a plugin frame from resizing the
+   window, so this is the honest version: the canvas takes the whole panel and Orca's own
+   toolbar chrome steps out of the way. The window can be made fullscreen with F11. */
+.app.canvas-full {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
+  grid-template-areas: 'stage';
+}
+.app.canvas-full .topbar {
+  display: none;
+}
+.app.canvas-full .side {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 24;
+  width: min(280px, 82%);
+  transform: translateX(-101%);
+  transition: transform var(--dur) ease;
+  box-shadow: 8px 0 24px rgb(0 0 0 / 25%);
+}
+.app.canvas-full.side-open .side {
+  transform: none;
+}
+.immersive-bar {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 26;
+  display: flex;
+  gap: 6px;
+  background: var(--orca-popover);
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 6px);
+  padding: 4px;
+  opacity: 0.45;
+  transition: opacity var(--dur) ease;
+}
+.immersive-bar:hover,
+.immersive-bar:focus-within {
+  opacity: 1;
+}
+
+.topbar {
+  grid-area: top;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--orca-border);
+  background: var(--orca-card);
+}
+.brand {
+  font-weight: 600;
+  margin-right: 6px;
+  white-space: nowrap;
+}
+.search {
+  width: 170px;
+  padding: 4px 8px;
+  border: 1px solid var(--orca-input);
+  border-radius: var(--orca-radius, 6px);
+  background: var(--orca-background);
+}
+.topbar select {
+  max-width: 120px;
+  padding: 4px 6px;
+  border: 1px solid var(--orca-input);
+  border-radius: var(--orca-radius, 6px);
+  background: var(--orca-background);
+}
+.spacer {
+  flex: 1;
+}
+
+.side {
+  grid-area: side;
+  border-right: 1px solid var(--orca-border);
+  background: var(--orca-card);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.side-sec {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-bottom: 1px solid var(--orca-border);
+}
+.side-sec.grow {
+  flex: 1;
+}
+.side-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 10px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--orca-muted-foreground);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.badge {
+  min-width: 18px;
+  text-align: center;
+  border-radius: 9px;
+  background: var(--orca-muted);
+  color: var(--orca-muted-foreground);
+  padding: 0 5px;
+  font-size: 11px;
+}
+.badge.hot {
+  background: var(--state-attention);
+  color: #fff;
+}
+.side-body {
+  overflow: auto;
+  padding: 0 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 34%;
+}
+.side-sec.grow .side-body {
+  max-height: none;
+  flex: 1;
+}
+.side-body.small {
+  max-height: 22%;
+}
+
+.todo {
+  border: 1px solid var(--orca-border);
+  border-left: 3px solid var(--state-attention);
+  border-radius: var(--orca-radius, 6px);
+  background: var(--orca-popover);
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.todo-row {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+.todo q {
+  quotes: '「' '」';
+}
+.todo small {
+  color: var(--orca-muted-foreground);
+  display: block;
+}
+.todo-btns {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.todo-btns input {
+  flex: 1;
+  min-width: 90px;
+  padding: 3px 6px;
+  border: 1px solid var(--orca-input);
+  border-radius: var(--orca-radius, 6px);
+  background: var(--orca-background);
+}
+.inbox-actions {
+  display: flex;
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+.tpl {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px dashed var(--orca-border);
+  border-radius: var(--orca-radius, 6px);
+  padding: 6px 8px;
+  background: var(--orca-background);
+  cursor: grab;
+}
+.tpl b {
+  font-weight: 600;
+}
+.tpl span {
+  color: var(--orca-muted-foreground);
+  font-size: 12px;
+}
+.tpl:active {
+  cursor: grabbing;
+}
+.grp {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: var(--orca-radius, 6px);
+  cursor: pointer;
+}
+.grp:hover {
+  background: var(--orca-accent);
+}
+.grp span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage {
+  grid-area: stage;
+  position: relative;
+  overflow: hidden;
+  background: var(--orca-background);
+}
+#view {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+#view.panning {
+  cursor: grabbing;
+}
+#view.linking {
+  cursor: crosshair;
+}
+/* A frame gets no focus ring from Orca's chrome; give the canvas its own. */
+#view:focus-visible {
+  outline: 2px solid var(--orca-ring);
+  outline-offset: -2px;
+}
+
+.minimap-wrap {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 6px);
+  background: var(--orca-card);
+  overflow: hidden;
+  opacity: 0.92;
+}
+#minimap {
+  display: block;
+  cursor: pointer;
+}
+
+.empty {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 430px;
+  text-align: center;
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 6px);
+  background: var(--orca-card);
+  padding: 20px 24px;
+}
+.empty h2 {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+.empty ol {
+  text-align: left;
+  margin: 0 0 14px;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--orca-muted-foreground);
+}
+.empty ol b {
+  color: var(--orca-foreground);
+}
+
+.toast {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%) translateY(8px);
+  background: var(--orca-popover);
+  color: var(--orca-popover-foreground);
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 6px);
+  padding: 6px 12px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur) ease, transform var(--dur) ease;
+  max-width: 80%;
+}
+.toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+.toast.err {
+  border-color: var(--orca-destructive);
+  color: var(--orca-destructive-foreground);
+  background: var(--orca-destructive);
+}
+.warnbar {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  max-width: 60%;
+  border: 1px solid var(--state-attention);
+  border-radius: var(--orca-radius, 6px);
+  background: var(--orca-popover);
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--state-attention);
+}
+
+.drawer {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: min(380px, 88%);
+  background: var(--orca-card);
+  border-left: 1px solid var(--orca-border);
+  overflow: auto;
+  padding: 14px;
+  box-shadow: -8px 0 24px rgb(0 0 0 / 18%);
+}
+.drawer h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+.drawer dl {
+  margin: 10px 0;
+  display: grid;
+  grid-template-columns: 74px 1fr;
+  gap: 4px 8px;
+  font-size: 12px;
+}
+.drawer dt {
+  color: var(--orca-muted-foreground);
+}
+.drawer dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.drawer .sect {
+  margin-top: 14px;
+  border-top: 1px solid var(--orca-border);
+  padding-top: 10px;
+}
+.drawer .sect h4 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--orca-muted-foreground);
+}
+.drawer .btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.drawer textarea,
+.drawer input,
+.drawer select {
+  width: 100%;
+  padding: 5px 7px;
+  margin: 4px 0;
+  border: 1px solid var(--orca-input);
+  border-radius: var(--orca-radius, 6px);
+  background: var(--orca-background);
+  font: inherit;
+}
+.diff {
+  font: 12px/1.5 var(--orca-font-mono, monospace);
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 6px);
+  overflow: auto;
+  max-height: 200px;
+  background: var(--orca-background);
+  padding: 6px 8px;
+  white-space: pre-wrap;
+}
+.diff .del {
+  color: var(--orca-destructive);
+}
+.diff .add {
+  color: var(--state-done);
+}
+.checklist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.checklist label {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+.offline-note {
+  border: 1px solid var(--state-attention);
+  border-radius: var(--orca-radius, 6px);
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--state-attention);
+  margin-bottom: 8px;
+}
+.kv-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.modal {
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 45%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+}
+.modal-card {
+  width: min(430px, 92%);
+  max-height: 90%;
+  overflow: auto;
+  background: var(--orca-popover);
+  color: var(--orca-popover-foreground);
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 6px);
+  padding: 16px;
+}
+.modal-card h3 {
+  margin: 0 0 10px;
+  font-size: 15px;
+}
+.modal-card label {
+  display: block;
+  margin: 8px 0 2px;
+  font-size: 12px;
+  color: var(--orca-muted-foreground);
+}
+.modal-card input,
+.modal-card select,
+.modal-card textarea {
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid var(--orca-input);
+  border-radius: var(--orca-radius, 6px);
+  background: var(--orca-background);
+  color: inherit;
+  font: inherit;
+}
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+.seg {
+  display: flex;
+  gap: 6px;
+}
+.seg button[aria-pressed='true'] {
+  background: var(--orca-primary);
+  color: var(--orca-primary-foreground);
+}
+
+.help {
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 45%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 30;
+}
+.help-card {
+  width: min(480px, 92%);
+  background: var(--orca-popover);
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 6px);
+  padding: 16px;
+}
+.help-card h3 {
+  margin: 0 0 8px;
+}
+.help-card ul {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  columns: 2;
+  gap: 18px;
+}
+.help-card li {
+  margin-bottom: 4px;
+}
+kbd {
+  font: 11px var(--orca-font-mono, monospace);
+  border: 1px solid var(--orca-border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 0 4px;
+  background: var(--orca-background);
+}
+
+/* 失联 nodes stay visible: a hatched frame instead of disappearing (doc §6). */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
+
+/* ---------- context menu (需求 1、2、3) ---------- */
+.ctxmenu {
+  position: fixed;
+  z-index: 40;
+  min-width: 200px;
+  padding: 4px;
+  background: var(--orca-popover);
+  color: var(--orca-popover-foreground);
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 8px);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
+  display: flex;
+  flex-direction: column;
+}
+.ctxmenu[hidden] {
+  display: none;
+}
+.ctx-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: calc(var(--orca-radius, 8px) - 3px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ctx-item:hover:not([disabled]),
+.ctx-item:focus-visible {
+  background: var(--orca-accent, rgb(127 127 127 / 15%));
+  outline: none;
+}
+.ctx-item[disabled] {
+  color: var(--orca-muted-foreground);
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+.ctx-item.danger {
+  color: var(--state-failed, #ef4444);
+}
+.ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--orca-border);
+}
+.ctx-hint {
+  font-size: 11px;
+  color: var(--orca-muted-foreground);
+}
+
+/* ---------- template cards: add + tools (需求 6) ---------- */
+.tpl-add {
+  width: 100%;
+  margin: 2px 0 6px;
+}
+.tpl {
+  position: relative;
+}
+.tpl-tools {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: none;
+  gap: 2px;
+}
+.tpl:hover .tpl-tools,
+.tpl:focus-within .tpl-tools {
+  display: inline-flex;
+}
