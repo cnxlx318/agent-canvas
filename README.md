@@ -86,6 +86,8 @@ panel/               零构建的原生 ES 模块面板（state/render/ui/app + 
 - 撤销/重做（`Ctrl+Z` / `Ctrl+Y`）覆盖移动、连线、分组、模板落布
 - `prefers-reduced-motion`：关闭全部过渡与流光动画
 - 全局快捷键：`Ctrl+Alt+J` 刷新画布、`Ctrl+Alt+F` 打开整页画布（Orca 设置里的快捷键面板可改）。
+- 状态栏常驻入口：左下角「六边形+跳转角」按钮，按一下 = 打开整页画布（等同 `Ctrl+Alt+F`，
+  由 Orca 官方 `statusBarItems.command` 驱动，任何安装方式都有）。
   两把键都刻意避开 Orca 内置键位：`Ctrl+Alt+C` 在 Windows/macOS 是内置「Copy Context」，实测按它
   只会触发内置命令，所以刷新键换成了未占用的 `Ctrl+Alt+J`；`Ctrl+Alt+F` 只在 macOS 用于 Replace，
   Windows/Linux 上归本插件。
@@ -124,7 +126,7 @@ guest 执行 `document.exitFullscreen()`——这是有意设计，插件帧拿�
 
 | 方式 | 怎么打开 | 宽度 |
 | --- | --- | --- |
-| **整页画布**（推荐） | 面板工具栏的 `🗖`，或 `Ctrl+Alt+F`，或命令面板「无限画布：在编辑区打开整页画布」；也可以双击任意 `.agentcanvas` 文件 | 主编辑区全宽 |
+| **整页画布**（推荐） | 面板工具栏的「⬡↗ 整页」按钮，或 `Ctrl+Alt+F`，或窗口左下角状态栏的「⬡↗」按钮，或命令面板「无限画布：在编辑区打开整页画布」；也可以双击任意 `.agentcanvas` 文件 | 主编辑区全宽 |
 | 右侧栏面板 | 导航栏「插件」页唤出的插件面板 | 侧栏宽度 |
 
 一键那三个入口都走同一条官方链路：worker 在当前工作区根写一个 `canvas.agentcanvas`（已存在就不重写），
@@ -149,9 +151,14 @@ customize/more/…`），可见性、设置键、点击动作三张表都写死�
 「+」菜单里没有，它属于项目/资源管理器视图）。日常用上面三个一键入口即可，不依赖这一项。
 
 验证（本机全部实测）：
-- 一键整页：面板点 `🗖` → 无报错 → 工作区根出现 `canvas.agentcanvas` → 编辑区出现同名标签与
+- 一键整页：面板点「⬡↗ 整页」→ 无报错 → 工作区根出现 `canvas.agentcanvas` → 编辑区出现同名标签与
   插件帧（1249×938），帧内 `requestAnimationFrame` 正常、画布 29481 个非空像素（真绘制出节点）。
   第二次按不再重写文件（`created:false`），只重开标签。
+- 状态栏入口（0.1.8）：真实点击左下状态栏「⬡↗」→ worker 在工作区根建 `canvas.agentcanvas` 并
+  `editor.open`，命令返回"已在编辑区打开整页画布"。
+- 导航栏入口（canvas-installer 补丁版）：真实点击导航栏「无限画布」→ 整窗挂载画布帧（1872×970）；
+  图标是六边形节点板 SVG（path `M12 2 L20.6 7…`），与「插件」拼图图标不再相同。
+  同一份 path 也是右侧活动栏的面板图标（manifest `panels[0].icon` 内联 SVG，Orca 直接绘制）。
 - 命令入口走宿主真实通道 `window.api.plugins.invokeCommand`：返回"已在编辑区打开整页画布，并新建
   入口文件 canvas.agentcanvas"，工作区根确实出现该文件、编辑区出现整页标签（1249×938、30347 个
   非空像素）。快捷键由 Orca 注册（`plugins.list` 回显 `when: global`，`keybindings.get()` 无冲突
