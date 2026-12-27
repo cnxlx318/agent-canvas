@@ -134,7 +134,7 @@ guest 执行 `document.exitFullscreen()`——这是有意设计，插件帧拿�
 ## 如何验证（照着做）
 
 ```bash
-cd H:\wuxianhuabu\agent-canvas
+cd <插件目录>
 npx -y -p typescript@5.6 tsc -p .          # 类型检查，应无输出退出 0
 orca plugin test . --json                   # worker 测试：6 pass
 orca plugin validate . --json               # 清单校验：valid true
