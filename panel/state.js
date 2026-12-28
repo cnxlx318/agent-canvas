@@ -147,6 +147,32 @@ const STRINGS = {
     menuNewBot: '新建 Bot 任务',
     menuNewWt: '新建 Git 任务（工作区）',
     menuNewDraft: '新建空节点',
+    menuNewProjectFrame: '新建项目大框',
+    menuNewGroupFrame: '新建群聊大框',
+    frameNewTask: '框内新建任务',
+    frameBroadcast: '框内广播消息',
+    frameRename: '重命名大框',
+    frameAddProject: '绑定/新建项目',
+    frameJumpTasks: '跳到 Orca 任务页',
+    frameSelectMembers: '选中框内节点',
+    frameDelete: '删除大框（不伤节点）',
+    chatTab: '交互',
+    chatSend: '发送',
+    chatSteer: '插话',
+    chatSteerHint: '运行中直接插话（--now），不等本轮结束',
+    chatAttach: '附件',
+    chatAttachHint: '复制文件进工作区并发路径给 Agent（宿主无上传口）',
+    chatBack: '回到会话',
+    chatBackHint: '打开该任务在 Orca 里的会话',
+    chatPathPlaceholder: '或直接输入本机文件完整路径后回车',
+    chatPlaceholder: '输入消息，Enter 发送；Ctrl+Enter 插话（运行中立即插话）',
+    chatMe: '我',
+    chatEmpty: '暂无消息记录',
+    chatSent: '已发送',
+    chatSteered: '已插话',
+    chatUsage: (m, t) => `对话 ${m} 条 · 约 ${t >= 1000 ? `${(t / 1000).toFixed(1)}k` : t} tokens`,
+    chatUsageNone: '用量：宿主未列出该会话的历史计数',
+    chatReadonlyHint: '模型/思考强度运行中不可改（Orca 仅在新建时可选）',
     menuAutoLayout: '自动排布',
     menuFit: '适应视图',
     menuRoutingPcb: '连线：PCB 直角走线',
@@ -315,6 +341,32 @@ const STRINGS = {
     menuNewBot: 'New Bot task',
     menuNewWt: 'New Git task (workspace)',
     menuNewDraft: 'New empty node',
+    menuNewProjectFrame: 'New project box',
+    menuNewGroupFrame: 'New group-chat box',
+    frameNewTask: 'New task in this box',
+    frameBroadcast: 'Broadcast to the box',
+    frameRename: 'Rename box',
+    frameAddProject: 'Bind / create project',
+    frameJumpTasks: 'Open Orca tasks view',
+    frameSelectMembers: 'Select nodes in box',
+    frameDelete: 'Delete box (nodes keep running)',
+    chatTab: 'Chat',
+    chatSend: 'Send',
+    chatSteer: 'Steer',
+    chatSteerHint: 'Interject while it runs (--now), without waiting for the turn',
+    chatAttach: 'Attach',
+    chatAttachHint: 'Copy the file into the workspace and send its path (no upload API exists)',
+    chatBack: 'Back to session',
+    chatBackHint: 'Open this task in Orca',
+    chatPathPlaceholder: 'or type a local file path and press Enter',
+    chatPlaceholder: 'Message — Enter sends; Ctrl+Enter interjects while running',
+    chatMe: 'Me',
+    chatEmpty: 'No messages yet',
+    chatSent: 'Sent',
+    chatSteered: 'Interjected',
+    chatUsage: (m, t) => `${m} messages · ~${t >= 1000 ? `${(t / 1000).toFixed(1)}k` : t} tokens`,
+    chatUsageNone: 'Usage: this session is not in the history counts',
+    chatReadonlyHint: 'Model/effort are fixed while the session runs (Orca only lets you pick at creation)',
     menuAutoLayout: 'Auto layout',
     menuFit: 'Fit view',
     menuRoutingPcb: 'Edges: PCB orthogonal',
@@ -391,6 +443,7 @@ export const live = {
   views: {}, // id -> {w,h,font,expanded}：尺寸/字号/展开（需求 4、5）
   routing: 'pcb', // 'pcb' 直角走线 | 'bezier' 曲线（需求 3）
   hidden: [], // 仅从画布移除的节点 id（任务仍在 Orca）
+  frames: [], // 项目/群聊大框：{id,kind,name,x,y,w,h,project,members}
   audit: [],
   templates: [],
   generatedAt: 0,
@@ -423,7 +476,17 @@ export function nodeProgress(node) {
 
 export const cam = { x: 0, y: 0, scale: 1 }
 export const sel = { nodes: new Set(), edges: new Set(), todos: new Set() }
-export const ui = { drawer: null, modal: null, linkFrom: null, pointer: { x: 0, y: 0 }, dragging: false, booted: false, reduceMotion: false, viewDirty: new Set() }
+export const ui = { drawer: null, modal: null, linkFrom: null, pointer: { x: 0, y: 0 }, dragging: false, booted: false, reduceMotion: false, viewDirty: new Set(), frameDrag: null, frameHover: null, snapFrame: null }
+
+let framesTimer
+/** Persist 项目/群聊 boxes plus the panel's geometric membership, debounced like layout edits. */
+export function persistFrames() {
+  clearTimeout(framesTimer)
+  framesTimer = setTimeout(() => {
+    const members = live._frameMembers ?? {}
+    for (const f of live.frames) void ask('frame.save', { frame: { ...f, members: members[f.id] ?? f.members ?? [] } })
+  }, 400)
+}
 
 const viewTimers = new Map()
 /** Persist one node's view state (size/font/expand), debounced per node like layout edits. */

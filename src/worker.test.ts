@@ -230,6 +230,115 @@ test('draft nodes live in canvas storage and vanish on delete, never faking a ta
   await worker.deactivate()
 })
 
+test('a chatting node sends straight into its Orca session, and refuses one without a session', async () => {
+  const calls: string[][] = []
+  fixture()
+  main.testHooks.deps.run = async <T>(args: string[]) => {
+    calls.push(args)
+    return { ok: true, result: {} as T }
+  }
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  // wt-2 carries orcaSessionId 'e1' — the canvas talks to that very conversation.
+  const sent = await worker.request('node.send', { nodeId: 'wt-2', text: '换个方案 B' })
+  assert.equal(sent.ok, true)
+  assert.deepEqual(calls.at(-1)?.slice(0, 3), ['agent', 'send', 'e1'])
+  assert.equal(calls.at(-1)?.[3], '换个方案 B')
+
+  const steered = await worker.request('node.send', { nodeId: 'wt-2', text: '停', now: true })
+  assert.equal(steered.ok, true)
+  assert.equal(calls.at(-1)?.includes('--now'), true, '插话必须走 --now')
+
+  // wt-1 has no chat session: the canvas must say so instead of faking a send.
+  const noSession = await worker.request('node.send', { nodeId: 'wt-1', text: '在吗' })
+  assert.equal(noSession.ok, false)
+  assert.match(String(noSession.reason), /会话/)
+  await worker.deactivate()
+})
+
+test('the chat tab reads the transcript back and reports usage counts', async () => {
+  fixture()
+  main.testHooks.deps.run = async <T>(args: string[]) =>
+    args[0] === 'agent' && args[1] === 'read'
+      ? ({ ok: true, result: { entries: [{ kind: 'message', role: 'assistant', text: '方案已定' }], agent: 'omp', state: 'done' } as T })
+      : ({ ok: true, result: {} as T })
+  const h = mockHost({
+    storage: {},
+    settings: { notifyOnAttention: false },
+    results: { 'agent.listSessions': () => ({ sessions: [{ sessionId: 'e1', agent: 'omp', title: '下游任务', workspaceId: 'wt-2', hostId: 'local', branch: null, createdAt: 1, updatedAt: 5, messageCount: 12, totalTokens: 4200, running: false }], truncated: false }) },
+  })
+  const worker = await mountWorker(main, { host: h })
+  await state(worker)
+  const chat = await worker.request('node.chat', { nodeId: 'wt-2' })
+  assert.equal(chat.ok, true)
+  assert.equal(chat.entries?.[0]?.text, '方案已定')
+  assert.deepEqual(h.refusals.map((r) => r.method + ':' + r.code), [], '宿主调用不该被拒')
+  assert.equal(chat.usage?.messageCount, 12, '上下文条靠宿主的历史计数')
+  assert.equal(chat.usage?.totalTokens, 4200)
+
+  const noSession = await worker.request('node.chat', { nodeId: 'wt-1' })
+  assert.equal(noSession.ok, false)
+  await worker.deactivate()
+})
+
+test('big boxes persist, snap a new node of their project inside, and broadcast to members', async () => {
+  const calls: string[][] = []
+  fixture()
+  main.testHooks.deps.run = async <T>(args: string[]) => {
+    calls.push(args)
+    return { ok: true, result: {} as T }
+  }
+  const h = host()
+  const worker = await mountWorker(main, { host: h })
+  await state(worker)
+
+  const saved = await worker.request('frame.save', { frame: { id: 'fr_a', kind: 'project', name: 'demo 项目', x: 0, y: 0, w: 700, h: 500, project: 'demo' } })
+  assert.equal(saved.ok, true)
+  const withFrame = await state(worker)
+  assert.equal(withFrame.frames.length, 1)
+  // 自动归框: wt-1 (repo demo, never placed) lands inside the box; wt-3 (no repo) stays out.
+  const placed = withFrame.layout['wt-1']
+  assert.ok(placed, '新项目工作树自动进框')
+  assert.ok(placed.x >= 0 && placed.x < 700 && placed.y >= 0 && placed.y < 500)
+  assert.equal(withFrame.layout['wt-3'], undefined, '没有 repo 的节点不自动归框')
+
+  // Membership arrives with the layout save, so the box knows who is inside.
+  await worker.request('canvas.layout', { layout: withFrame.layout, members: { fr_a: ['wt-1', 'wt-2'] } })
+  const broadcast = await worker.request('frame.broadcast', { id: 'fr_a', text: '统一改口径' })
+  assert.equal(broadcast.ok, true)
+  assert.equal(broadcast.sent, 1, '只有带会话的 wt-2 收得到')
+  assert.deepEqual(calls.at(-1)?.slice(0, 3), ['agent', 'send', 'e1'])
+
+  const emptied = await worker.request('frame.broadcast', { id: 'fr_a', text: '' })
+  assert.equal(emptied.ok, false, '空消息不发')
+
+  const removed = await worker.request('frame.delete', { id: 'fr_a' })
+  assert.equal(removed.ok, true)
+  assert.equal((await state(worker)).frames.length, 0)
+  await worker.deactivate()
+})
+
+test('a project box registers a folder or a clone through Orca', async () => {
+  const calls: string[][] = []
+  fixture()
+  main.testHooks.deps.run = async <T>(args: string[]) => {
+    calls.push(args)
+    return args[0] === 'repo' ? { ok: true, result: { repoId: 'r1' } as never } : { ok: true, result: {} as never }
+  }
+  const worker = await mountWorker(main, { host: host() })
+  const added = await worker.request('frame.addProject', { name: '新项目', path: 'C:/code/new' })
+  assert.equal(added.ok, true)
+  assert.deepEqual(calls.at(-1), ['repo', 'add', '--path', 'C:/code/new'])
+
+  const cloned = await worker.request('frame.addProject', { name: '克隆', cloneUrl: 'https://github.com/a/b.git' })
+  assert.equal(cloned.ok, true)
+  assert.deepEqual(calls.at(-1), ['project', 'setup-clone', '--project', '克隆', '--host', 'local', '--url', 'https://github.com/a/b.git'])
+
+  const nothing = await worker.request('frame.addProject', { name: '空' })
+  assert.equal(nothing.ok, false)
+  await worker.deactivate()
+})
+
 test('manual edges refuse an empty label and keep the written one', async () => {
   fixture()
   const worker = await mountWorker(main, { host: host() })

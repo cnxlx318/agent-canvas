@@ -39,6 +39,12 @@ export function applyI18n() {
   $('emptyStep2').innerHTML = `<b>${esc(view.t('stepLink'))}</b>：${esc(view.t('stepLinkBody'))}`
   $('emptyStep3').innerHTML = `<b>${esc(view.t('stepTodo'))}</b>：${esc(view.t('stepTodoBody'))}`
   $('emptyCreate').textContent = view.t('emptyCreate')
+  const nbInput = $('nodebarInput')
+  if (nbInput) {
+    nbInput.placeholder = view.t('chatPlaceholder')
+    $('nodebarSend').textContent = view.t('chatSend')
+    $('nodebarOpen').title = view.t('chatTab')
+  }
   renderInbox()
   renderTemplates()
   renderGroups()
@@ -520,6 +526,9 @@ export function openDrawer(nodeId) {
     drawer.append(sect)
   }
 
+  // 交互页签：画布里直接和这个 Agent 对话（发送/追加指示/读回复/上下文条/附件）。
+  if (node.sessionId) drawer.append(chatSection(node))
+
   // recent log (doc P0-3)
   if (node.worktreeId) {
     const sect = document.createElement('div')
@@ -626,6 +635,169 @@ export function openDrawer(nodeId) {
   trig.append(input, setBtn, clrBtn)
   btns.append(trig)
   drawer.append(btns)
+}
+
+/** The chat tab: transcript stream + input (Enter 发送 / Ctrl+Enter 追加指示) + attachment
+ *  + usage bar + read-only badges (model/effort are fixed while a session runs). */
+export function chatSection(node) {
+  const sect = document.createElement('div')
+  sect.className = 'sect chat'
+  const head = document.createElement('h4')
+  head.textContent = view.t('chatTab')
+  const reload = document.createElement('button')
+  reload.className = 'ghost small'
+  reload.style.marginLeft = '8px'
+  reload.textContent = view.t('refresh')
+  head.append(reload)
+
+  // 上下文/长度条：消息数与 token 数（宿主只给计数，不给额度，已确认的边界）。
+  const usage = document.createElement('div')
+  usage.className = 'chat-usage'
+  // 只读徽标：Agent / 思考强度运行中不可改，只能在 Orca 里新建时选。
+  const badges = document.createElement('div')
+  badges.className = 'chat-badges'
+  badges.textContent = `${node.agent ?? view.t('none')}`
+
+  const stream = document.createElement('div')
+  stream.className = 'chat-stream'
+  stream.textContent = '…'
+
+  const input = document.createElement('textarea')
+  input.rows = 2
+  input.placeholder = view.t('chatPlaceholder')
+  input.setAttribute('aria-label', view.t('chatTab'))
+
+  const row = document.createElement('div')
+  row.className = 'chat-row'
+  const send = document.createElement('button')
+  send.className = 'primary small'
+  send.textContent = view.t('chatSend')
+  const steer = document.createElement('button')
+  steer.className = 'ghost small'
+  steer.textContent = view.t('chatSteer')
+  steer.title = view.t('chatSteerHint')
+  const attachBtn = document.createElement('button')
+  attachBtn.className = 'ghost small'
+  attachBtn.textContent = view.t('chatAttach')
+  attachBtn.title = view.t('chatAttachHint')
+  const backBtn = document.createElement('button')
+  backBtn.className = 'ghost small'
+  backBtn.textContent = view.t('chatBack')
+  backBtn.title = view.t('chatBackHint')
+  row.append(attachBtn, backBtn, send, steer)
+
+  const file = document.createElement('input')
+  file.type = 'file'
+  file.hidden = true
+  const pathBox = document.createElement('input')
+  pathBox.type = 'text'
+  pathBox.placeholder = view.t('chatPathPlaceholder')
+  pathBox.hidden = true
+
+  async function load() {
+    const answer = await ask('node.chat', { nodeId: node.id, limit: 40 })
+    if (!answer?.ok) {
+      stream.textContent = answer?.reason || view.t('none')
+      return
+    }
+    stream.innerHTML = ''
+    const entries = answer.entries ?? []
+    if (entries.length === 0) stream.textContent = view.t('chatEmpty')
+    for (const e of entries) {
+      const line = document.createElement('div')
+      if (e.kind === 'tool') {
+        line.className = 'chat-line tool'
+        line.textContent = `⚙ ${e.name ?? 'tool'}${e.state ? ` · ${e.state}` : ''}`
+      } else {
+        const mine = e.role === 'user'
+        line.className = `chat-line ${mine ? 'user' : 'agent'}`
+        const who = document.createElement('b')
+        who.textContent = mine ? view.t('chatMe') : (answer.agent ?? 'agent')
+        const body = document.createElement('span')
+        body.textContent = e.text ?? ''
+        line.append(who, body)
+      }
+      stream.append(line)
+    }
+    stream.scrollTop = stream.scrollHeight
+    const u = answer.usage
+    usage.textContent = u
+      ? view.t('chatUsage', u.messageCount, u.totalTokens)
+      : view.t('chatUsageNone')
+    badges.title = view.t('chatReadonlyHint')
+  }
+
+  async function sendIt(now) {
+    const text = input.value.trim()
+    if (!text) return
+    send.disabled = true
+    const answer = await ask('node.send', { nodeId: node.id, text, now })
+    send.disabled = false
+    if (answer?.ok) {
+      input.value = ''
+      toast(now ? view.t('chatSteered') : view.t('chatSent'))
+      await load()
+    } else if (answer?.reason) toast(String(answer.reason), true)
+  }
+
+  send.addEventListener('click', () => void sendIt(false))
+  steer.addEventListener('click', () => void sendIt(true))
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      void sendIt(event.ctrlKey || event.altKey)
+    }
+  })
+  reload.addEventListener('click', () => void load())
+  backBtn.addEventListener('click', async () => {
+    const answer = await ask('node.focus', { nodeId: node.id })
+    if (answer && !answer.ok && answer.reason) toast(String(answer.reason), true)
+  })
+  attachBtn.addEventListener('click', () => {
+    // Prefer the real picker; some webviews block it, so a path box is the fallback（附件=复制进工作区）.
+    if (typeof file.click === 'function') file.click()
+    pathBox.hidden = !pathBox.hidden
+    if (!pathBox.hidden) pathBox.focus()
+  })
+  file.addEventListener('change', async () => {
+    const picked = file.files?.[0]
+    if (!picked) return
+    const data = await readAsBase64(picked)
+    const answer = await ask('node.attach', { nodeId: node.id, name: picked.name, data, text: input.value.trim() })
+    file.value = ''
+    if (answer?.ok) {
+      input.value = ''
+      toast(`${view.t('chatAttach')} ✓ ${answer.path ?? ''}`)
+      await load()
+    } else if (answer?.reason) toast(String(answer.reason), true)
+  })
+  pathBox.addEventListener('keydown', async (event) => {
+    if (event.key !== 'Enter') return
+    const p = pathBox.value.trim()
+    if (!p) return
+    const answer = await ask('node.attachPath', { nodeId: node.id, path: p, text: input.value.trim() })
+    if (answer?.ok) {
+      pathBox.value = ''
+      pathBox.hidden = true
+      input.value = ''
+      toast(`${view.t('chatAttach')} ✓`)
+      await load()
+    } else if (answer?.reason) toast(String(answer.reason), true)
+  })
+
+  sect.append(head, usage, badges, stream, input, row, file, pathBox)
+  void load()
+  return sect
+}
+
+/** FileReader → base64 without the data: prefix (the worker decodes it back to bytes). */
+function readAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader()
+    fr.onload = () => resolve(String(fr.result).split(',')[1] ?? '')
+    fr.onerror = () => reject(fr.error)
+    fr.readAsDataURL(file)
+  })
 }
 
 export function openEdgeDetail(detail) {
@@ -757,8 +929,27 @@ export function hideCtxMenu() {
 
 /** The three menus in one place: blank canvas, node, edge. */
 export function buildCtxMenu(detail, actions) {
-  const { node: nodeId, edge: edgeId, wx, wy, clientX, clientY } = detail
+  const { node: nodeId, edge: edgeId, frame: frameId, wx, wy, clientX, clientY } = detail
   const items = []
+  if (frameId) {
+    const frame = live.frames.find((f) => f.id === frameId)
+    if (!frame) return
+    const isProject = frame.kind !== 'group'
+    items.push(
+      isProject
+        ? { label: view.t('frameNewTask'), run: () => actions.frameNewTask(frame) }
+        : { label: view.t('frameBroadcast'), run: () => actions.frameBroadcast(frame) },
+      { label: view.t('frameRename'), run: () => actions.frameRename(frame) },
+      isProject
+        ? { label: view.t('frameAddProject'), run: () => actions.frameAddProject(frame) }
+        : { label: view.t('frameJumpTasks'), run: () => actions.frameJump(frame) },
+      { label: view.t('frameSelectMembers'), run: () => actions.frameSelectMembers(frame) },
+      null,
+      { label: view.t('frameDelete'), danger: true, run: () => actions.frameDelete(frame) }
+    )
+    showCtxMenu(clientX, clientY, items)
+    return
+  }
   if (edgeId) {
     const edge = live.edges.find((e) => e.id === edgeId)
     if (edge && !edge.builtin) {
@@ -798,7 +989,11 @@ export function buildCtxMenu(detail, actions) {
   items.push(
     { label: view.t('menuNewBot'), run: () => actions.create('bot', wx, wy) },
     { label: view.t('menuNewWt'), run: () => actions.create('worktree', wx, wy) },
-    { label: view.t('menuNewDraft'), run: () => actions.draft(wx, wy) }
+    { label: view.t('menuNewDraft'), run: () => actions.draft(wx, wy) },
+    null,
+    // 大框：项目容器 / 群聊容器（ComfyUI 式，框住节点、专属右键菜单）。
+    { label: view.t('menuNewProjectFrame'), run: () => actions.newFrame('project', wx, wy) },
+    { label: view.t('menuNewGroupFrame'), run: () => actions.newFrame('group', wx, wy) }
   )
   if (actions.linkFrom) {
     items.unshift({ label: view.t('menuCreateHere'), run: () => actions.draft(wx, wy, actions.linkFrom) })
@@ -904,6 +1099,8 @@ async function editBotFile(bot, file, drawer) {
 export function closeDrawer() {
   ui.drawer = null
   $('drawer').hidden = true
+  // 关掉抽屉后小节点的快捷输入条可以回来（交互页签让位给它）。
+  window.dispatchEvent(new Event('selection:changed'))
 }
 
 /** Small line diff so an edit shows what changes before it lands (doc P1-10). */
@@ -1032,6 +1229,12 @@ export function openCreate(template, at, kind, prefill) {
       hostId: card.querySelector('#fHost').value || undefined,
       x: positions.x,
       y: positions.y,
+    }
+    if (kind === 'worktree' && prefill?.projectName) {
+      // A 项目框 opens the create form already pointed at its own project（框里建任务）.
+      const sel2 = card.querySelector('#fProject')
+      const hit = [...(sel2?.options ?? [])].find((o) => o.text.trim() === prefill.projectName.trim())
+      if (hit) sel2.value = hit.value
     }
     if (kind === 'worktree') {
       input.projectId = card.querySelector('#fProject')?.value || undefined

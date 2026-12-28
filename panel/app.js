@@ -1,8 +1,8 @@
 // 入口：接线 Orca 帧事件、数据流、工具栏、键盘快捷键与全屏。
 /* global orca */
 'use strict'
-import { ask, cam, live, persistEdits, persistView, pushHistory, redo, sel, ui, undo, view, toast, clearCssCache } from './state.js'
-import { centerOn, computeBounds, draw, fitView, nodePosOf, resize } from './render.js'
+import { ask, cam, live, nodeSize, persistEdits, persistView, pushHistory, redo, sel, STATES, ui, undo, view, toast, clearCssCache } from './state.js'
+import { centerOn, computeBounds, draw, fitView, nodePosOf, resize, worldToScreen } from './render.js'
 import { applyI18n, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, promptEdgeLabel, renderGroups, renderInbox, renderTemplates } from './ui.js'
 
 const $ = (id) => document.getElementById(id)
@@ -43,6 +43,7 @@ function ingest(payload) {
   live.generatedAt = snapshot.generatedAt
   live.routing = payload.routing ?? live.routing
   live.hidden = payload.hidden ?? live.hidden
+  live.frames = payload.frames ?? live.frames
   // notes ride on the node objects; the worker merges them into `detail` for display.
   for (const node of snapshot.nodes) node.note = payload.notes?.[node.id]
   live.offerSteps = {}
@@ -635,6 +636,89 @@ function ctxActions(detail) {
       persistEdits()
       draw()
     },
+    // ---- 大框（项目/群聊容器）----
+    newFrame: async (kind, x, y) => {
+      const zh = view.lang === 'zh'
+      const label = kind === 'project' ? (zh ? '项目框名称（可留空稍后改）' : 'project box name') : (zh ? '群聊框名称' : 'group box name')
+      const name = prompt(label, '')
+      if (name === null) return
+      let project = null
+      if (kind === 'project') {
+        const pick = prompt(zh ? '绑定的项目名（可留空；留空则只作为区域框）' : 'bound project name (optional)', name.trim())
+        if (pick === null) return
+        project = pick.trim() || null
+      }
+      const frame = { id: `fr_${Date.now().toString(36)}`, kind, name: name.trim() || (zh ? (kind === 'project' ? '项目' : '群聊') : kind), x: Math.round(x), y: Math.round(y), w: 620, h: 420, project, members: [] }
+      live.frames.push(frame)
+      const answer = await ask('frame.save', { frame })
+      if (answer?.ok) {
+        toast(zh ? '大框已创建：拖动节点靠近即可吸附入框' : 'Box created: drag a node near it to snap in')
+        draw()
+      } else if (answer?.reason) toast(String(answer.reason), true)
+    },
+    frameNewTask: (frame) => {
+      // 项目框里建任务: the create form opens with this box's project preselected（框内建任务）.
+      openCreate(null, { x: frame.x + 24, y: frame.y + 24 }, 'worktree', { projectName: frame.project ?? undefined })
+    },
+    frameAddProject: async (frame) => {
+      const zh = view.lang === 'zh'
+      const kind = prompt(zh ? '1 = 登记已有文件夹\n2 = 克隆 Git 地址' : '1 = add an existing folder\n2 = clone a git url', '1')
+      if (kind !== '1' && kind !== '2') return
+      if (kind === '1') {
+        const path = prompt(zh ? '文件夹完整路径' : 'full folder path', '')
+        if (!path?.trim()) return
+        const answer = await ask('frame.addProject', { name: frame.name, path: path.trim() })
+        if (answer?.ok) {
+          frame.project = answer.name ?? frame.name
+          await ask('frame.save', { frame })
+          toast(`${view.t('projectAdded', answer.name ?? path.trim())}`)
+          await refreshSoon()
+        } else if (answer?.reason) toast(String(answer.reason), true)
+        return
+      }
+      const url = prompt(zh ? 'Git 仓库地址' : 'git repository url', '')
+      if (!url?.trim()) return
+      const answer = await ask('frame.addProject', { name: frame.name, cloneUrl: url.trim() })
+      if (answer?.ok) {
+        frame.project = answer.name ?? frame.name
+        await ask('frame.save', { frame })
+        toast(zh ? '项目已克隆并绑定到本框' : 'project cloned and bound to this box')
+        await refreshSoon()
+      } else if (answer?.reason) toast(String(answer.reason), true)
+    },
+    frameBroadcast: async (frame) => {
+      const zh = view.lang === 'zh'
+      const text = prompt(zh ? '同时发给框内所有 Agent：' : 'send to every agent in the box:', '')
+      if (!text?.trim()) return
+      const answer = await ask('frame.broadcast', { id: frame.id, text: text.trim() })
+      if (answer?.ok) toast(zh ? `已发送到 ${answer.sent} 个 Agent` : `sent to ${answer.sent} agents`)
+      else if (answer?.reason) toast(String(answer.reason), true)
+    },
+    frameJump: async (frame) => {
+      const answer = await ask('frame.jump', { id: frame.id })
+      if (answer && !answer.ok && answer.reason) toast(String(answer.reason), true)
+    },
+    frameRename: async (frame) => {
+      const name = prompt(view.t('frameRename'), frame.name)
+      if (!name?.trim() || name.trim() === frame.name) return
+      frame.name = name.trim()
+      await ask('frame.save', { frame })
+      draw()
+    },
+    frameSelectMembers: (frame) => {
+      const members = live._frameMembers?.[frame.id] ?? frame.members ?? []
+      sel.nodes = new Set(members)
+      sel.edges.clear()
+      window.dispatchEvent(new Event('selection:changed'))
+      draw()
+    },
+    frameDelete: async (frame) => {
+      const zh = view.lang === 'zh'
+      if (!confirm(zh ? `删除大框「${frame.name}」？框内节点与任务不受影响。` : `Delete box "${frame.name}"? Its nodes keep running.`)) return
+      live.frames = live.frames.filter((f) => f.id !== frame.id)
+      await ask('frame.delete', { id: frame.id })
+      draw()
+    },
   }
 }
 
@@ -655,7 +739,58 @@ window.addEventListener('pointerdown', (event) => {
   if (!menu.hidden && !menu.contains(event.target)) hideCtxMenu()
 })
 
-window.addEventListener('node:open', (event) => openDrawer(event.detail))
+// 小节点轻交互：选中一个可对话的节点时，其下方浮现「输入+发送」条（状态灯=会话状态）。
+function syncNodeBar() {
+  const bar = $('nodebar')
+  if (!bar) return
+  const id = sel.nodes.size === 1 ? [...sel.nodes][0] : null
+  const node = id ? live.nodes.get(id) : null
+  if (!node || !node.sessionId || ui.drawer) {
+    bar.hidden = true
+    return
+  }
+  const p = nodePosOf(node.id)
+  const s = nodeSize(node)
+  const a = worldToScreen(p.x, p.y + s.h)
+  const b = worldToScreen(p.x + s.w, p.y + s.h)
+  bar.hidden = false
+  bar.style.left = `${Math.max(4, a.x)}px`
+  bar.style.top = `${b.y + 6}px`
+  bar.style.width = `${Math.max(180, Math.min(460, b.x - a.x))}px`
+  const dot = $('nodebarDot')
+  const meta = STATES[node.state] ?? STATES.idle
+  dot.style.background = `var(${meta.color})`
+  dot.title = view.stateLabel(node.state)
+  $('nodebarInput').dataset.node = node.id
+}
+function sendFromBar() {
+  const input = $('nodebarInput')
+  const nodeId = input.dataset.node
+  const text = input.value.trim()
+  if (!nodeId || !text) return
+  input.value = ''
+  void ask('node.send', { nodeId, text }).then((answer) => {
+    if (answer?.ok) toast(view.t('chatSent'))
+    else if (answer?.reason) toast(String(answer.reason), true)
+  })
+}
+window.addEventListener('selection:changed', syncNodeBar)
+window.addEventListener('canvas:rendered', syncNodeBar)
+$('nodebarSend').addEventListener('click', sendFromBar)
+$('nodebarInput').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault()
+    sendFromBar()
+  }
+})
+$('nodebarOpen').addEventListener('click', () => {
+  const nodeId = $('nodebarInput').dataset.node
+  if (nodeId) openDrawer(nodeId)
+})
+window.addEventListener('node:open', (event) => {
+  openDrawer(event.detail)
+  syncNodeBar() // 抽屉打开后输入条让位（交互页签接管）
+})
 window.addEventListener('edge:open', (event) => openEdgeDetail(event.detail))
 window.addEventListener('canvas:changed', () => {
   computeBounds()

@@ -39,7 +39,12 @@ declare module 'node:url' {
 
 declare module 'node:fs/promises' {
   export function readFile(path: string, encoding: 'utf8'): Promise<string>
-  export function writeFile(path: string, data: string, encoding: 'utf8'): Promise<void>
+  export function writeFile(path: string, data: string | Uint8Array, encoding?: 'utf8'): Promise<void>
+  export function mkdir(path: string, options?: { recursive?: boolean }): Promise<string | undefined>
+}
+
+declare var Buffer: {
+  from(data: string, encoding: 'base64'): Uint8Array
 }
 
 declare var process: {

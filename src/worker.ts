@@ -2,13 +2,13 @@
 // action through Orca's own CLI/host surfaces (doc §5: the canvas is a window, not a ledger).
 // The panel asks through orca.panels.handle; events push a rebuilt scene with canvas.changed.
 import { existsSync } from 'node:fs'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { orcaCli, type CliResult } from './cli.ts'
 import { buildScene, createsCycle, type AutomationRow, type BotRow, type GateRow, type HostRow, type PsWorktree } from './scene.ts'
-import type { AuditEntry, CanvasEdge, CanvasGroup, CanvasStatePayload, CanvasTemplate, CreateMeta, DraftRow, FlowMember, LayoutMap, NodeView, OfferRow, Snapshot, StepItem, UserTemplate } from './model.ts'
+import type { AuditEntry, CanvasEdge, CanvasFrame, CanvasGroup, CanvasStatePayload, CanvasTemplate, ChatEntry, CreateMeta, DraftRow, FlowMember, LayoutMap, NodeView, OfferRow, SessionUsage, Snapshot, StepItem, UserTemplate } from './model.ts'
 import { STATE_META } from './states.ts'
 
 // ---- storage keys ----
@@ -26,6 +26,8 @@ const K_DRAFTS = 'drafts'
 const K_HIDDEN = 'hidden'
 const K_USER_TPLS = 'userTemplates'
 const K_ROUTING = 'routing'
+/** 项目/群聊 big boxes (ComfyUI-style group frame): name, rect, kind, bound project. */
+const K_FRAMES = 'frames'
 /** Board file the full-page canvas opens: same shape as `templates/empty.agentcanvas` (asserted
  *  by a test). It only opens the editor tab — layout/edges still live in this worker's storage. */
 const BOARD_FILE_TEXT = '{\n  "kind": "orca-agent-canvas-board",\n  "version": 1,\n  "layout": {},\n  "views": {},\n  "edges": [],\n  "groups": []\n}\n'
@@ -264,6 +266,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     hidden: [] as string[],
     userTpls: [] as UserTemplate[],
     routing: 'pcb' as 'pcb' | 'bezier',
+    frames: [] as CanvasFrame[],
     loaded: false,
     /** Create-form options are cached once fetched (doc P1-8 fills the same fields as Orca). */
     createMeta: null as CreateMeta | null,
@@ -291,6 +294,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     store.userTpls = await loadArray<UserTemplate>(orca, K_USER_TPLS)
     const routing = await orca.storage.get(K_ROUTING)
     store.routing = routing === 'bezier' ? 'bezier' : 'pcb'
+    store.frames = await loadArray<CanvasFrame>(orca, K_FRAMES)
     store.loaded = true
   }
 
@@ -415,6 +419,53 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (store.layout[draft.id] == null) store.layout[draft.id] = { x: draft.x, y: draft.y }
     }
 
+    // 双向同步·自动归框: a node the person never placed, whose repo matches a 项目框, lands
+    // inside that box (grid fill, first free cell) — new Orca sessions show up grouped（新会话
+    // 自动出节点并归框）.
+    if (store.frames.length > 0) {
+      const byProject = new Map<string, CanvasFrame>()
+      for (const f of store.frames) {
+        if (f.kind === 'project' && f.project) byProject.set(f.project.toLowerCase(), f)
+      }
+      if (byProject.size > 0) {
+        const CELL_W = 210
+        const CELL_H = 130
+        for (const node of snapshot.nodes) {
+          if (store.layout[node.id] != null || !node.repo) continue
+          const frame = byProject.get(node.repo.toLowerCase())
+          if (!frame) continue
+          const cols = Math.max(1, Math.floor((frame.w - 24) / CELL_W))
+          const rows = Math.max(1, Math.floor((frame.h - 24) / CELL_H))
+          const taken = new Set(
+            snapshot.nodes
+              .filter((n) => store.layout[n.id] != null)
+              .filter((n) => {
+                const p = store.layout[n.id]
+                return p.x >= frame.x && p.x <= frame.x + frame.w && p.y >= frame.y && p.y <= frame.y + frame.h
+              })
+              .map((n) => {
+                const p = store.layout[n.id]
+                return `${Math.floor((p.x - frame.x - 12) / CELL_W)},${Math.floor((p.y - frame.y - 12) / CELL_H)}`
+              })
+          )
+          let spot: { x: number; y: number } | null = null
+          outer: for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+              if (!taken.has(`${c},${r}`)) {
+                spot = { x: frame.x + 12 + c * CELL_W, y: frame.y + 12 + r * CELL_H }
+                break outer
+              }
+            }
+          }
+          if (spot) {
+            // The next node re-reads store.layout, so the filled cell counts as taken.
+            store.layout[node.id] = spot
+            void orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
+          }
+        }
+      }
+    }
+
     for (const node of snapshot.nodes) {
       // A draft's own wording survives; real nodes get the person's note or the Chinese line.
       node.detail = store.notes[node.id] || (node.draft ? node.detail : zhDetail(node))
@@ -434,6 +485,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       stepLists: store.stepLists,
       routing: store.routing,
       hidden: store.hidden,
+      frames: store.frames,
     }) as CanvasStatePayload
   }
 
@@ -517,9 +569,22 @@ export default function activate(orca: OrcaWorkerApi): void {
   // ---- panel request handlers ----
   orca.panels.handle('canvas.state', async () => refresh(false))
 
-  orca.panels.handle('canvas.layout', async ({ layout }) => {
+  orca.panels.handle('canvas.layout', async ({ layout, members }) => {
     await ensureLoaded()
     store.layout = layout
+    // Frame membership is geometric (panel computes the rect test); persist what it saw so
+    // frame menus/broadcasts work even before the next panel render.
+    if (members && store.frames.length > 0) {
+      let changed = false
+      for (const f of store.frames) {
+        const next = members[f.id]
+        if (Array.isArray(next) && next.join('|') !== (f.members ?? []).join('|')) {
+          f.members = next
+          changed = true
+        }
+      }
+      if (changed) await orca.storage.set(K_FRAMES, jsonSafe(store.frames))
+    }
     await orca.storage.set(K_LAYOUT, jsonSafe(layout))
     return { ok: true } as const
   })
@@ -813,6 +878,168 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (r.ok) return { ok: true }
       return { ok: false, reason: errorMessage(error) }
     }
+  })
+
+  // ---- direct chat with the node's agent (需求: 节点里就能像会话里一样交互) ----
+  // A chat agent node carries `sessionId` (its Orca session); `agent send` writes into that
+  // very conversation, so the person can talk to it right on the canvas.
+  orca.panels.handle('node.send', async ({ nodeId, text, now }) => {
+    if (!lastSnapshot) await build()
+    const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
+    if (!node) return { ok: false, reason: '节点不存在' }
+    if (!node.sessionId) return { ok: false, reason: '该节点当前没有可对话的会话（仅聊天型 Agent 可对话）' }
+    const trimmed = text.trim()
+    if (!trimmed) return { ok: false, reason: '消息不能为空' }
+    const args = ['agent', 'send', node.sessionId, trimmed]
+    if (now) args.push('--now')
+    const r = await testHooks.deps.run(args, 15_000)
+    if (!r.ok) return { ok: false, reason: r.message || r.code }
+    await audit('node.send', `${node.name}：${trimmed.slice(0, 60)}`)
+    scheduleRefresh()
+    return { ok: true }
+  })
+
+  // Transcript + usage for the detail panel's chat tab. `agent read` gives the recent entries;
+  // host `agent.listSessions` (history:read) adds message/token counts — the context/length bar.
+  orca.panels.handle('node.chat', async ({ nodeId, limit }) => {
+    if (!lastSnapshot) await build()
+    const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
+    if (!node) return { ok: false, reason: '节点不存在' }
+    if (!node.sessionId) return { ok: false, reason: '该节点没有可读取的会话' }
+    const r = await testHooks.deps.run<{ entries?: ChatEntry[]; state?: string; agent?: string }>(
+      ['agent', 'read', node.sessionId, '--limit', String(Math.min(Math.max(limit ?? 30, 1), 100))],
+      15_000
+    )
+    if (!r.ok) return { ok: false, reason: r.message || r.code }
+    let usage: SessionUsage | null = null
+    try {
+      const sessions = await orca.host.call('agent.listSessions', { limit: 200 })
+      const hit = (sessions?.sessions ?? []).find((s) => s.sessionId === node.sessionId)
+      if (hit) usage = { messageCount: hit.messageCount, totalTokens: hit.totalTokens, updatedAt: hit.updatedAt }
+    } catch {
+      /* usage bar is best-effort: history may not list this session */
+    }
+    return { ok: true, entries: r.result.entries ?? [], usage, agent: r.result.agent ?? node.agent ?? null, state: r.result.state ?? null }
+  })
+
+  // Attachment path Orca allows: no upload API exists, but an agent reads any file by path.
+  // Copy the person's file into the node's workspace, then send a message pointing at it.
+  orca.panels.handle('node.attach', async ({ nodeId, name, data, text }) => {
+    if (!lastSnapshot) await build()
+    const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
+    if (!node) return { ok: false, reason: '节点不存在' }
+    if (!node.path) return { ok: false, reason: '该节点还没有工作区，无法放附件' }
+    if (!node.sessionId) return { ok: false, reason: '该节点当前没有可对话的会话' }
+    const safe = name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 120) || '附件'
+    const dir = `${node.path.replace(/[\\/]+$/, '')}/.agent-canvas-uploads`
+    const target = `${dir}/${Date.now().toString(36)}-${safe}`
+    try {
+      await mkdir(dir, { recursive: true })
+      await writeFile(target, Buffer.from(data, 'base64'))
+    } catch (error) {
+      return { ok: false, reason: `无法写入附件：${errorMessage(error)}` }
+    }
+    const note = (text ?? '').trim()
+    const message = `【画布附件】${note ? note + '\n' : ''}文件已放在：${target}（请读取它）`
+    const r = await testHooks.deps.run(['agent', 'send', node.sessionId, message], 15_000)
+    if (!r.ok) return { ok: false, reason: `附件已放但消息未送达：${r.message || r.code}`, path: target }
+    await audit('node.attach', `${node.name}：${safe}`)
+    scheduleRefresh()
+    return { ok: true, path: target }
+  })
+
+  // The file already sits on disk somewhere the person can name: just reference it.
+  orca.panels.handle('node.attachPath', async ({ nodeId, path, text }) => {
+    if (!lastSnapshot) await build()
+    const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
+    if (!node) return { ok: false, reason: '节点不存在' }
+    if (!node.sessionId) return { ok: false, reason: '该节点当前没有可对话的会话' }
+    if (!existsSync(path)) return { ok: false, reason: `文件不存在：${path}` }
+    const note = (text ?? '').trim()
+    const message = `【画布附件】${note ? note + '\n' : ''}文件在：${path}（请读取它）`
+    const r = await testHooks.deps.run(['agent', 'send', node.sessionId, message], 15_000)
+    if (!r.ok) return { ok: false, reason: r.message || r.code }
+    await audit('node.attachPath', `${node.name}：${path}`)
+    scheduleRefresh()
+    return { ok: true }
+  })
+
+  // ---- 项目/群聊 大框（ComfyUI 式容器） ----
+  orca.panels.handle('frame.save', async ({ frame }) => {
+    await ensureLoaded()
+    if (!frame || !frame.id || !frame.name.trim()) return { ok: false, reason: '大框需要名称' }
+    const rect = { x: Math.round(frame.x), y: Math.round(frame.y), w: Math.max(240, Math.round(frame.w)), h: Math.max(160, Math.round(frame.h)) }
+    const clean: CanvasFrame = {
+      id: frame.id,
+      kind: frame.kind === 'group' ? 'group' : 'project',
+      name: frame.name.trim().slice(0, 60),
+      ...rect,
+      project: frame.project ?? null,
+      members: Array.isArray(frame.members) ? frame.members : [],
+    }
+    const at = store.frames.findIndex((f) => f.id === clean.id)
+    if (at >= 0) store.frames[at] = clean
+    else store.frames.push(clean)
+    await orca.storage.set(K_FRAMES, jsonSafe(store.frames))
+    return { ok: true, frame: clean }
+  })
+
+  orca.panels.handle('frame.delete', async ({ id }) => {
+    await ensureLoaded()
+    store.frames = store.frames.filter((f) => f.id !== id)
+    await orca.storage.set(K_FRAMES, jsonSafe(store.frames))
+    return { ok: true }
+  })
+
+  // 群聊框广播: one message into every chatting agent currently inside the box. Members are
+  // geometric (kept fresh by canvas.layout); only nodes with a live session get a send.
+  orca.panels.handle('frame.broadcast', async ({ id, text }) => {
+    await ensureLoaded()
+    const frame = store.frames.find((f) => f.id === id)
+    if (!frame) return { ok: false, reason: '大框不存在' }
+    const trimmed = text.trim()
+    if (!trimmed) return { ok: false, reason: '消息不能为空' }
+    if (!lastSnapshot) await build()
+    let sent = 0
+    for (const nodeId of frame.members ?? []) {
+      const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
+      if (!node?.sessionId) continue
+      const r = await testHooks.deps.run(['agent', 'send', node.sessionId, trimmed], 15_000)
+      if (r.ok) sent++
+    }
+    if (sent === 0) return { ok: false, reason: '框内没有可对话的 Agent 节点' }
+    await audit('frame.broadcast', `${frame.name}：${sent} 个 Agent，${trimmed.slice(0, 40)}`)
+    scheduleRefresh()
+    return { ok: true, sent }
+  })
+
+  // 群聊框跳转：真正的群聊归 Orca 自己管（宿主未暴露创建口），框只引导到它的任务页。
+  orca.panels.handle('frame.jump', async ({ id }) => {
+    const frame = store.frames.find((f) => f.id === id)
+    if (!frame) return { ok: false, reason: '大框不存在' }
+    const r = await orca.host.call('commands.run', { action: 'view.tasks' }).catch(() => null)
+    if (!r) return { ok: false, reason: 'Orca 未接受跳转命令' }
+    return { ok: true }
+  })
+
+  // A 项目框 can create a real Orca project: register an existing folder, or clone a URL.
+  orca.panels.handle('frame.addProject', async ({ name, path, cloneUrl }) => {
+    if (path) {
+      const r = await testHooks.deps.run<{ repoId?: string }>(['repo', 'add', '--path', path], 20_000)
+      if (!r.ok) return { ok: false, reason: r.message || r.code }
+      await audit('frame.addProject', `登记项目 ${name} ← ${path}`)
+      return { ok: true, name }
+    }
+    if (cloneUrl) {
+      const r = await testHooks.deps.run<{ project?: { id?: string } }>(
+        ['project', 'setup-clone', '--project', name, '--host', 'local', '--url', cloneUrl],
+        60_000
+      )
+      if (!r.ok) return { ok: false, reason: r.message || r.code }
+      await audit('frame.addProject', `克隆项目 ${name} ← ${cloneUrl}`)
+      return { ok: true, name }
+    }
+    return { ok: false, reason: '需要提供本地路径或 Git 地址' }
   })
 
   orca.panels.handle('node.create', async ({ kind, name, purpose, agent, projectId, hostId, template, x, y }) => {

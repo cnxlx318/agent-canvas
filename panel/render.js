@@ -1,7 +1,7 @@
 // 画布渲染与指针交互：Canvas 2D 绘制（doc §7 200 节点流畅），信息密度随缩放变化。
 /* global orca */
 'use strict'
-import { cam, live, sel, ui, view, MIN_W, MIN_H, MAX_W, MAX_H, LOD_FAR, LOD_MID, GRID, STATES, toast, cssVar, ask, persistEdits, pushHistory, nodeSize, nodeProgress, persistView } from './state.js'
+import { cam, live, sel, ui, view, MIN_W, MIN_H, MAX_W, MAX_H, LOD_FAR, LOD_MID, GRID, STATES, toast, cssVar, ask, persistEdits, persistFrames, pushHistory, nodeSize, nodeProgress, persistView } from './state.js'
 
 export const canvas = document.getElementById('view')
 export const ctx = canvas.getContext('2d')
@@ -172,6 +172,7 @@ function render() {
   const mid = cam.scale < LOD_MID
 
   drawGrid(rect)
+  drawFrames()
   drawGroups()
   drawEdges(far)
   for (const id of live.order) {
@@ -183,6 +184,8 @@ function render() {
   drawOffscreenMarkers(rect)
   computeBounds()
   drawMinimap(rect)
+  // 输入条跟着画面走：每帧渲染后同步一次位置。
+  window.dispatchEvent(new Event('canvas:rendered'))
 }
 
 function drawGrid(rect) {
@@ -204,6 +207,113 @@ function drawGrid(rect) {
   }
   ctx.stroke()
   ctx.globalAlpha = 1
+}
+
+// ---- 项目/群聊 大框（ComfyUI 式容器）----
+const FRAME_TITLE = 30
+const FRAME_MIN_W = 240
+const FRAME_MIN_H = 160
+
+export function frameRect(f) {
+  return { x: f.x, y: f.y, w: f.w, h: f.h }
+}
+
+/** Frame membership is geometric: a node belongs to the smallest frame holding its center,
+ *  innermost wins. Recomputed every render so drags re-group live. */
+export function frameMembership() {
+  const out = {}
+  for (const f of live.frames) out[f.id] = []
+  for (const id of live.order) {
+    const node = live.nodes.get(id)
+    if (!node || node._hidden) continue
+    const p = nodePos(node)
+    const s = nodeSize(node)
+    const cx = p.x + s.w / 2
+    const cy = p.y + s.h / 2
+    let best = null
+    for (const f of live.frames) {
+      if (cx >= f.x && cx <= f.x + f.w && cy >= f.y && cy <= f.y + f.h) {
+        if (!best || f.w * f.h < best.w * best.h) best = f
+      }
+    }
+    if (best) out[best.id].push(id)
+  }
+  return out
+}
+
+function drawFrames() {
+  const members = frameMembership()
+  live._frameMembers = members
+  for (const f of live.frames) {
+    const a = worldToScreen(f.x, f.y)
+    const b = worldToScreen(f.x + f.w, f.y + f.h)
+    const w = b.x - a.x
+    const h = b.y - a.y
+    if (b.x < 0 || a.x > canvas.width || b.y < 0 || a.y > canvas.height) continue
+    const isProject = f.kind !== 'group'
+    const accent = isProject ? (cssVar('--orca-primary') || '#6aa3ff') : (cssVar('--orca-muted-foreground') || '#9aa')
+    ctx.save()
+    ctx.fillStyle = isProject ? 'rgba(106,163,255,0.05)' : 'rgba(154,170,170,0.05)'
+    ctx.fillRect(a.x, a.y, w, h)
+    ctx.strokeStyle = ui.snapFrame === f.id ? (cssVar('--orca-primary') || '#6aa3ff') : accent
+    ctx.lineWidth = ui.frameDrag === f.id || ui.frameHover === f.id || ui.snapFrame === f.id ? 2.4 : 1.2
+    if (!isProject) ctx.setLineDash([8, 5])
+    ctx.strokeRect(a.x + 0.5, a.y + 0.5, w, h)
+    ctx.setLineDash([])
+    // Title bar: name + kind + member count; drag it to move the whole box.
+    const label = `${isProject ? '📁' : '💬'} ${f.name}` + (members[f.id]?.length ? ` · ${members[f.id].length}` : '')
+    ctx.font = `${Math.max(11, 13 * Math.min(1.15, cam.scale))}px ${cssVar('--orca-font-sans') || 'sans-serif'}`
+    const tw = Math.min(ctx.measureText(label).width + 18, w)
+    ctx.fillStyle = accent
+    ctx.globalAlpha = 0.9
+    ctx.fillRect(a.x, a.y - FRAME_TITLE * Math.min(1, cam.scale), tw, FRAME_TITLE * Math.min(1, cam.scale))
+    ctx.globalAlpha = 1
+    ctx.fillStyle = cssVar('--orca-background') || '#fff'
+    ctx.fillText(label, a.x + 8, a.y - 9 * Math.min(1, cam.scale))
+    ctx.restore()
+  }
+}
+
+/** Grab zones: the title band above the box, or a thin band along the border. Interior blank
+ *  stays canvas (nodes/wires still work inside); so frame right-click ≠ blank right-click. */
+function frameTitleAt(wx, wy) {
+  for (let i = live.frames.length - 1; i >= 0; i--) {
+    const f = live.frames[i]
+    if (wx >= f.x && wx <= f.x + f.w && wy >= f.y - FRAME_TITLE && wy <= f.y) return f
+  }
+  return null
+}
+const FRAME_EDGE = 7
+function frameBorderAt(wx, wy) {
+  for (let i = live.frames.length - 1; i >= 0; i--) {
+    const f = live.frames[i]
+    const inX = wx >= f.x - FRAME_EDGE && wx <= f.x + f.w + FRAME_EDGE
+    const inY = wy >= f.y - FRAME_EDGE && wy <= f.y + f.h + FRAME_EDGE
+    const inInner = wx > f.x + FRAME_EDGE && wx < f.x + f.w - FRAME_EDGE && wy > f.y + FRAME_EDGE && wy < f.y + f.h - FRAME_EDGE
+    if (inX && inY && !inInner) return f
+  }
+  return null
+}
+export function frameAt(wx, wy) {
+  return frameTitleAt(wx, wy) ?? frameBorderAt(wx, wy)
+}
+
+/** 8-way resize handles on the border band; corner = diagonal, mid-edge = axis. */
+function frameHandle(f, wx, wy) {
+  const near = (v, t) => Math.abs(v - t) <= FRAME_EDGE + 2
+  const l = near(wx, f.x)
+  const r = near(wx, f.x + f.w)
+  const t = near(wy, f.y)
+  const b = near(wy, f.y + f.h)
+  if (l && t) return 'nw'
+  if (r && t) return 'ne'
+  if (l && b) return 'sw'
+  if (r && b) return 'se'
+  if (t) return 'n'
+  if (b) return 's'
+  if (l) return 'w'
+  if (r) return 'e'
+  return null
 }
 
 function drawGroups() {
@@ -746,6 +856,26 @@ canvas.addEventListener('pointerdown', (event) => {
 
   if (event.button === 2) return // the context menu owns right-click（需求 1、2）
 
+  // Frame chrome first: its title bar moves the box, its border resizes it. Blank interior
+  // stays the canvas, so a box never swallows node or wire interaction（大框不挡操作）.
+  if (event.button === 0) {
+    const frame = frameTitleAt(w.x, w.y)
+    if (frame) {
+      drag = { mode: 'frame', id: frame.id, ox: w.x, oy: w.y, x0: frame.x, y0: frame.y, moved: false }
+      ui.frameDrag = frame.id
+      draw()
+      return
+    }
+    const edgeFrame = frameBorderAt(w.x, w.y)
+    const handle = edgeFrame ? frameHandle(edgeFrame, w.x, w.y) : null
+    if (edgeFrame && handle) {
+      drag = { mode: 'frameResize', id: edgeFrame.id, handle, ox: w.x, oy: w.y, x0: edgeFrame.x, y0: edgeFrame.y, w0: edgeFrame.w, h0: edgeFrame.h }
+      ui.frameDrag = edgeFrame.id
+      draw()
+      return
+    }
+  }
+
   if (node && portAt(node, px, py)) {
     ui.linkFrom = node.id
     canvas.classList.add('linking')
@@ -832,6 +962,28 @@ canvas.addEventListener('pointermove', (event) => {
       const base = drag.start.get(id)
       if (base) live.layout.set(id, { x: base.x + dx, y: base.y + dy })
     }
+    // 吸附预览: the frame the dragged node is entering glows（拖到框附近即吸附）.
+    ui.snapFrame = nearestFrame(drag.ids)
+    draw()
+    return
+  }
+  if (drag && drag.mode === 'frame') {
+    const dx = w.x - drag.ox
+    const dy = w.y - drag.oy
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) drag.moved = true
+    const f = live.frames.find((x) => x.id === drag.id)
+    if (f) {
+      f.x = Math.round(drag.x0 + dx)
+      f.y = Math.round(drag.y0 + dy)
+    }
+    draw()
+    return
+  }
+  if (drag && drag.mode === 'frameResize') {
+    const dx = w.x - drag.ox
+    const dy = w.y - drag.oy
+    const f = live.frames.find((x) => x.id === drag.id)
+    if (f) resizeFrame(f, drag, dx, dy)
     draw()
     return
   }
@@ -871,14 +1023,124 @@ canvas.addEventListener('pointermove', (event) => {
   const node = nodeAt(w.x, w.y)
   const edge = node ? null : edgeAt(w.x, w.y)
   const overHandle = node ? resizeAt(node, px, py) : false
-  if (node !== hoverNode || edge !== hoverEdge || overHandle !== hoverHandle) {
+  const frame = node ? null : frameAt(w.x, w.y)
+  const frameHandleName = frame && !frameTitleAt(w.x, w.y) ? frameHandle(frame, w.x, w.y) : null
+  const nextHover = frame ? frame.id : null
+  if (node !== hoverNode || edge !== hoverEdge || overHandle !== hoverHandle || nextHover !== ui.frameHover) {
     hoverNode = node
     hoverEdge = edge
     hoverHandle = overHandle
-    canvas.style.cursor = overHandle ? 'nwse-resize' : node ? (portAt(node, px, py) ? 'crosshair' : 'pointer') : edge ? 'pointer' : 'grab'
+    ui.frameHover = nextHover
+    canvas.style.cursor = frameCursor(frame, frameHandleName) ?? (overHandle ? 'nwse-resize' : node ? (portAt(node, px, py) ? 'crosshair' : 'pointer') : edge ? 'pointer' : 'grab')
     draw()
   }
 })
+
+/** Cursor tells the box apart from the canvas: move on the title, 8-way on the border. */
+function frameCursor(frame, handle) {
+  if (!frame) return null
+  if (!handle) return 'move'
+  return { n: 'ns-resize', s: 'ns-resize', w: 'ew-resize', e: 'ew-resize', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize' }[handle] ?? 'move'
+}
+
+/** Apply a border drag: the handle's side(s) follow the pointer, clamped to the minimum. */
+function resizeFrame(f, drag, dx, dy) {
+  const h = drag.handle
+  let x = drag.x0
+  let y = drag.y0
+  let w2 = drag.w0
+  let h2 = drag.h0
+  if (h.includes('w')) {
+    w2 = Math.max(FRAME_MIN_W, drag.w0 - dx)
+    x = drag.x0 + (drag.w0 - w2)
+  }
+  if (h.includes('e')) w2 = Math.max(FRAME_MIN_W, drag.w0 + dx)
+  if (h.includes('n')) {
+    h2 = Math.max(FRAME_MIN_H, drag.h0 - dy)
+    y = drag.y0 + (drag.h0 - h2)
+  }
+  if (h.includes('s')) h2 = Math.max(FRAME_MIN_H, drag.h0 + dy)
+  f.x = Math.round(x)
+  f.y = Math.round(y)
+  f.w = Math.round(w2)
+  f.h = Math.round(h2)
+}
+
+/** Which frame the dragged nodes would join: the one whose rect they are nearest the centre
+ *  of, within a snap distance. Membership is geometric, so "snap" means nudge them inside. */
+function nearestFrame(ids) {
+  if (live.frames.length === 0) return null
+  let cx = 0
+  let cy = 0
+  let n = 0
+  for (const id of ids) {
+    const p = live.layout.get(id)
+    if (!p) continue
+    const node = live.nodes.get(id)
+    const s = nodeSize(node)
+    cx += p.x + s.w / 2
+    cy += p.y + s.h / 2
+    n++
+  }
+  if (n === 0) return null
+  cx /= n
+  cy /= n
+  let best = null
+  let bestD = Infinity
+  for (const f of live.frames) {
+    const fx = f.x + f.w / 2
+    const fy = f.y + f.h / 2
+    const dx = Math.max(0, Math.abs(cx - fx) - f.w / 2)
+    const dy = Math.max(0, Math.abs(cy - fy) - f.h / 2)
+    const d = Math.hypot(dx, dy)
+    if (d < bestD) {
+      bestD = d
+      best = f
+    }
+  }
+  return best && bestD <= 90 ? best.id : null
+}
+
+/** Pull the selection into a frame's padding band so membership becomes intentional（吸附入框）. */
+function snapIntoFrame(frameId, ids) {
+  const f = live.frames.find((x) => x.id === frameId)
+  if (!f) return
+  let inside = 0
+  for (const id of ids) {
+    const node = live.nodes.get(id)
+    const p = live.layout.get(id)
+    if (!node || !p) continue
+    const s = nodeSize(node)
+    const cx = p.x + s.w / 2
+    const cy = p.y + s.h / 2
+    if (cx >= f.x && cx <= f.x + f.w && cy >= f.y && cy <= f.y + f.h) inside++
+  }
+  if (inside > 0) return // already a member: no nudge needed
+  let cx = 0
+  let cy = 0
+  let n = 0
+  for (const id of ids) {
+    const p = live.layout.get(id)
+    const node = live.nodes.get(id)
+    if (!p || !node) continue
+    const s = nodeSize(node)
+    cx += p.x + s.w / 2
+    cy += p.y + s.h / 2
+    n++
+  }
+  if (n === 0) return
+  cx /= n
+  cy /= n
+  const tx = f.x + Math.min(f.w / 2, Math.max(60, f.w - 60))
+  const ty = f.y + Math.min(f.h / 2, Math.max(50, f.h - 50))
+  for (const id of ids) {
+    const p = live.layout.get(id)
+    const node = live.nodes.get(id)
+    if (!p || !node) continue
+    const s = nodeSize(node)
+    live.layout.set(id, { x: Math.round(p.x + (tx - cx)), y: Math.round(p.y + (ty - cy)) })
+  }
+}
 
 canvas.addEventListener('pointerup', async (event) => {
   const rect = canvas.getBoundingClientRect()
@@ -899,12 +1161,21 @@ canvas.addEventListener('pointerup', async (event) => {
     if (s) persistView(drag.id, { w: s.w, h: s.h })
     draw()
   } else if (drag && drag.mode === 'node') {
-    if (drag.moved) persistEdits()
+    if (drag.moved) {
+      // Releasing near a frame commits the snap（拖近框边=吸附入框）.
+      if (ui.snapFrame) snapIntoFrame(ui.snapFrame, drag.ids)
+      persistEdits()
+      persistFrames()
+    }
     window.dispatchEvent(new Event('selection:changed'))
   } else if (drag && drag.mode === 'marquee') {
     window.dispatchEvent(new Event('selection:changed'))
+  } else if ((drag && drag.mode === 'frame') || (drag && drag.mode === 'frameResize')) {
+    if (drag.moved !== false) persistFrames()
   }
   if (drag && drag.mode === 'minimap') minimap.releasePointerCapture?.(event.pointerId)
+  ui.frameDrag = null
+  ui.snapFrame = null
   drag = null
   ui.dragging = false
   draw()
@@ -963,8 +1234,11 @@ canvas.addEventListener('contextmenu', (event) => {
   const w = screenToWorld(event.clientX - rect.left, event.clientY - rect.top)
   const node = nodeAt(w.x, w.y)
   const edge = node ? null : edgeAt(w.x, w.y)
+  // A box's own chrome gets the 大框 menu; its blank interior is still plain canvas（框内空白
+  // 可继续操作节点，框的菜单挂在标题栏/边线上）.
+  const frame = node || edge ? null : frameAt(w.x, w.y)
   if (edge) sel.edges = new Set([edge.id])
-  window.dispatchEvent(new CustomEvent('canvas:context', { detail: { node: node?.id ?? null, edge: edge?.id ?? null, wx: w.x, wy: w.y, clientX: event.clientX, clientY: event.clientY } }))
+  window.dispatchEvent(new CustomEvent('canvas:context', { detail: { node: node?.id ?? null, edge: edge?.id ?? null, frame: frame?.id ?? null, wx: w.x, wy: w.y, clientX: event.clientX, clientY: event.clientY } }))
   draw()
 })
 

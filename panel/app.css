@@ -772,3 +772,89 @@ kbd {
 .tpl:focus-within .tpl-tools {
   display: inline-flex;
 }
+
+/* ---------- 小节点快捷输入条（选中可对话节点时浮在卡下方） ---------- */
+.nodebar {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 4px 6px;
+  background: var(--orca-card);
+  border: 1px solid var(--orca-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 35%);
+}
+.nodebar input {
+  flex: 1;
+  min-width: 0;
+}
+.nodebar-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--state-idle);
+}
+
+/* ---------- 抽屉「交互」页签 ---------- */
+.chat-stream {
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--orca-border);
+  border-radius: 8px;
+  background: var(--orca-input);
+  font-size: 12px;
+}
+.chat-line {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  max-height: 160px;
+  overflow: hidden;
+}
+.chat-line.user {
+  background: color-mix(in srgb, var(--orca-primary) 16%, transparent);
+}
+.chat-line.agent {
+  background: var(--orca-card);
+}
+.chat-line.tool {
+  color: var(--orca-muted-foreground);
+  font-size: 11px;
+}
+.chat-line b {
+  font-size: 10.5px;
+  color: var(--orca-muted-foreground);
+  font-weight: 600;
+}
+.chat-line span {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.chat-usage,
+.chat-badges {
+  font-size: 11px;
+  color: var(--orca-muted-foreground);
+  margin: 2px 0;
+}
+.chat-badges {
+  letter-spacing: 0.2px;
+}
+.chat textarea {
+  width: 100%;
+  resize: vertical;
+}
+.chat-row {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+  flex-wrap: wrap;
+}

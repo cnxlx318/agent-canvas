@@ -66,6 +66,41 @@ export type CanvasGroup = {
   members: string[] // node ids
 }
 
+/** Big container (ComfyUI-style group box): a 项目 or 群聊 drawn around its nodes.
+ *  Membership is geometric (node center inside the rect); `project` is the bound repo name,
+ *  so new worktrees of that project auto-place inside. `kind:'group'` boxes are canvas-side
+ *  chat containers: Orca has no plugin API to create a real 群聊, so the box groups nodes and
+ *  its menu jumps to Orca's own surfaces. */
+export type CanvasFrame = {
+  id: string
+  kind: 'project' | 'group'
+  name: string
+  x: number
+  y: number
+  w: number
+  h: number
+  /** Bound repo / project name (kind 'project'); matching nodes auto-place inside. */
+  project?: string | null
+  /** Node ids last seen inside the rect (worker keeps it fresh on layout saves). */
+  members?: string[]
+}
+
+/** One transcript line read back from a running agent session (`agent read`). */
+export type ChatEntry = {
+  kind: string // 'message' | 'tool' | …
+  role?: string // 'user' | 'assistant' when kind === 'message'
+  text?: string
+  name?: string // tool name when kind === 'tool'
+  state?: string // tool state
+}
+
+/** Usage bar for a session (host `agent.listSessions` row matched by sessionId). */
+export type SessionUsage = {
+  messageCount: number
+  totalTokens: number
+  updatedAt: number
+}
+
 export type StepItem = { text: string; done: boolean }
 
 export type FlowMember = { name: string; purpose?: string; agent?: string | null }
@@ -126,6 +161,8 @@ export type CanvasStatePayload = {
   routing: 'pcb' | 'bezier'
   /** Nodes removed from the canvas view only; the tasks keep running in Orca. */
   hidden: string[]
+  /** 项目/群聊 big boxes, membership included. */
+  frames: CanvasFrame[]
 }
 
 /** Size/font/expand overrides for one node. */

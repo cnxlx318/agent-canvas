@@ -88,6 +88,13 @@
 
         <div class="toast" id="toast" role="status" aria-live="polite"></div>
         <div class="warnbar" id="warnbar" hidden></div>
+        <!-- 小节点轻交互：选中可对话的节点时浮现在其下方 -->
+        <div class="nodebar" id="nodebar" hidden>
+          <span class="nodebar-dot" id="nodebarDot" title=""></span>
+          <input id="nodebarInput" type="text" placeholder="给该 Agent 发消息…" aria-label="快速消息" />
+          <button class="primary small" id="nodebarSend">发送</button>
+          <button class="ghost small" id="nodebarOpen" title="打开放大交互页签">⤢</button>
+        </div>
       </main>
 
       <aside class="drawer" id="drawer" hidden aria-label="节点详情"></aside>

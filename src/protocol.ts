@@ -1,13 +1,14 @@
 // The panel <-> worker contract, declared once: src/worker.ts and the panel both read it.
 // The panel is plain HTML, so it uses window.orca.plugin.request with these names.
-import type { AuditEntry, CanvasEdge, CanvasGroup, CanvasStatePayload, CanvasTemplate, FlowMember, LayoutMap, NodeView } from './model.ts'
+import type { AuditEntry, CanvasEdge, CanvasFrame, CanvasGroup, CanvasStatePayload, CanvasTemplate, ChatEntry, FlowMember, LayoutMap, NodeView, SessionUsage } from './model.ts'
 
 declare module 'orca' {
   interface PluginRequests {
     /** Full canvas scene: nodes, edges, todos, hosts + persisted layout/groups. */
     'canvas.state': { output: CanvasStatePayload }
-    /** Persist node positions (debounced by the panel). */
-    'canvas.layout': { input: { layout: LayoutMap }; output: { ok: true } }
+    /** Persist node positions (debounced by the panel); `members` is the panel's geometric
+     *  frame membership, kept so the worker's menus/broadcasts know what sits in each box. */
+    'canvas.layout': { input: { layout: LayoutMap; members?: Record<string, string[]> }; output: { ok: true } }
     /** One node's view state: size, font scale, expanded content. */
     'canvas.view': { input: { nodeId: string; view: NodeView }; output: { ok: true } }
     /** The person's own content text for a node (shown expanded). */
@@ -50,6 +51,31 @@ declare module 'orca' {
     'todo.reply': { input: { nodeId: string; text: string }; output: { ok: boolean; reason?: string } }
     /** Jump to a node: show its workspace, and focus its agent terminal when there is one. */
     'node.focus': { input: { nodeId: string }; output: { ok: boolean; reason?: string } }
+    /** Direct chat with the node's agent: queue (or with `now`, steer) a message into its
+     *  live session. Same channel the todo reply uses — the person talks, the agent answers
+     *  back into the same Orca conversation. */
+    'node.send': { input: { nodeId: string; text: string; now?: boolean }; output: { ok: boolean; reason?: string } }
+    /** Recent transcript of the node's agent session, for the detail panel's chat tab.
+     *  `entries` come from `agent read`; `usage` from host `agent.listSessions` when found. */
+    'node.chat': {
+      input: { nodeId: string; limit?: number }
+      output: { ok: boolean; entries?: ChatEntry[]; usage?: SessionUsage | null; agent?: string | null; state?: string | null; reason?: string }
+    }
+    /** Copy the person's file into the node's workspace and reference its path in the message
+     *  — the attachment path Orca allows (no upload API exists; agents read files by path). */
+    'node.attach': { input: { nodeId: string; name: string; data: string; text?: string }; output: { ok: boolean; path?: string; reason?: string } }
+    /** Same as attach, but the file already lives at a local path: only reference it. */
+    'node.attachPath': { input: { nodeId: string; path: string; text?: string }; output: { ok: boolean; reason?: string } }
+    /** Create a real Orca project from the 大框 menu: `path` registers an existing folder
+     *  (`repo add`), `cloneUrl` clones one (`project setup-clone`). */
+    'frame.addProject': { input: { name: string; path?: string; cloneUrl?: string }; output: { ok: boolean; name?: string; reason?: string } }
+    /** Save/delete a 项目/群聊 big box; positions/sizes persist, membership is geometric. */
+    'frame.save': { input: { frame: CanvasFrame }; output: { ok: boolean; frame?: CanvasFrame } }
+    'frame.delete': { input: { id: string }; output: { ok: boolean } }
+    /** Send the same message into every chatting agent inside a frame (群聊框广播). */
+    'frame.broadcast': { input: { id: string; text: string }; output: { ok: boolean; sent?: number; reason?: string } }
+    /** 群聊框跳转：打开 Orca 自己的任务视图（真群聊在那里管理，框只引导）。 */
+    'frame.jump': { input: { id: string }; output: { ok: boolean; reason?: string } }
     /**
      * Create a task instance from the canvas. Bot creation stays inside Orca's own flow: the
      * worker posts the create card through `orca bot create --offer`, and Orca creates the bot
