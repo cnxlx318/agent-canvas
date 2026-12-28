@@ -214,10 +214,6 @@ const FRAME_TITLE = 30
 const FRAME_MIN_W = 240
 const FRAME_MIN_H = 160
 
-export function frameRect(f) {
-  return { x: f.x, y: f.y, w: f.w, h: f.h }
-}
-
 /** Frame membership is geometric: a node belongs to the smallest frame holding its center,
  *  innermost wins. Recomputed every render so drags re-group live. */
 export function frameMembership() {
