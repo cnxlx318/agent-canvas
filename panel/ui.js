@@ -41,8 +41,8 @@ export function applyI18n() {
   $('emptyCreate').textContent = view.t('emptyCreate')
   const nbInput = $('nodebarInput')
   if (nbInput) {
-    nbInput.placeholder = view.t('chatPlaceholder')
-    $('nodebarSend').textContent = view.t('chatSend')
+    nbInput.placeholder = view.lang === 'zh' ? '给该 Agent 发消息…' : 'Message this agent…'
+    $('nodebarSend').title = view.t('chatSend')
     $('nodebarOpen').title = view.t('chatTab')
   }
   renderInbox()

@@ -778,12 +778,12 @@ kbd {
   position: absolute;
   z-index: 30;
   display: flex;
-  gap: 8px;
+  gap: 10px;
   align-items: center;
-  padding: 8px 12px;
+  padding: 10px 14px;
   background: var(--orca-card);
   border: 1px solid var(--orca-border);
-  border-radius: 14px;
+  border-radius: 16px;
   box-shadow: 0 6px 20px rgb(0 0 0 / 45%);
 }
 .nodebar input {
@@ -804,13 +804,13 @@ kbd {
   background: var(--state-idle);
 }
 .nodebar-icon {
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   border: 1px solid var(--orca-border);
   background: transparent;
   color: var(--orca-muted-foreground);
-  font-size: 15px;
+  font-size: 16px;
   line-height: 1;
   cursor: pointer;
   display: grid;
@@ -822,13 +822,13 @@ kbd {
   border-color: var(--orca-primary);
 }
 .nodebar-send {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   border: none;
   background: var(--orca-primary);
   color: #fff;
-  font-size: 16px;
+  font-size: 17px;
   line-height: 1;
   cursor: pointer;
   flex: none;
