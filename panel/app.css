@@ -611,7 +611,8 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 20;
+  /* Above the chat fullscreen layer (chat-big z-index 60): a dialog must never hide behind it. */
+  z-index: 70;
 }
 .modal-card {
   width: min(430px, 92%);
