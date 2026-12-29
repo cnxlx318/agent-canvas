@@ -1413,24 +1413,29 @@ function k(base: string): string {
   })
 
   // ---- model / effort (Orca exposes these; the panel asks for them) ----
+  type ModelRow = { id: string; label?: string; description?: string; isDefault?: boolean; efforts?: { value: string; label: string }[]; effortsKnown?: boolean; defaultEffort?: string }
+  /** Strip undefined fields: the host validates the response as a JsonValue and undefined fails it. */
+  function modelRows(rows: ModelRow[] | undefined): ModelRow[] {
+    return (rows ?? []).map((m) => {
+      const out: ModelRow = { id: m.id }
+      if (m.label !== undefined) out.label = m.label
+      if (m.description !== undefined) out.description = m.description
+      if (m.isDefault !== undefined) out.isDefault = m.isDefault
+      if (m.efforts !== undefined) out.efforts = m.efforts
+      if (m.effortsKnown !== undefined) out.effortsKnown = m.effortsKnown
+      if (m.defaultEffort !== undefined) out.defaultEffort = m.defaultEffort
+      return out
+    })
+  }
+
   orca.panels.handle('agent.models', async ({ agent }) => {
     const args = ['agent', 'models']
     if (agent) args.push('--agent', agent)
-    const r = await orcaCli<{ models?: { id: string; label?: string; description?: string; efforts?: { value: string; label: string }[]; effortsKnown?: boolean; defaultEffort?: string }[] }>(args, 30_000)
+    const r = await orcaCli<{ models?: ModelRow[] }>(args, 30_000)
     if (!r.ok) return { ok: false, reason: r.message }
-    // Keep what the host gives (label/efforts) so the picker shows real names and the exact
-    // reasoning levels this model supports — no invented levels.
-    return {
-      ok: true,
-      models: (r.result.models ?? []).map((m) => ({
-        id: m.id,
-        label: m.label,
-        description: m.description,
-        efforts: m.efforts ?? [],
-        effortsKnown: m.effortsKnown ?? true,
-        defaultEffort: m.defaultEffort,
-      })),
-    }
+    // Keep what the host gives (label/efforts/isDefault) so the picker shows real names, the
+    // exact reasoning levels, and the real default — no invented levels.
+    return { ok: true, models: modelRows(r.result.models) }
   })
 
   // Orca rejects `agent models --agent <x>` for agents without a model dimension
@@ -1439,19 +1444,9 @@ function k(base: string): string {
   orca.panels.handle('agent.models.soft', async ({ agent }) => {
     const args = ['agent', 'models']
     if (agent) args.push('--agent', agent)
-    const r = await orcaCli<{ models?: { id: string; label?: string; description?: string; efforts?: { value: string; label: string }[]; effortsKnown?: boolean; defaultEffort?: string }[] }>(args, 30_000)
+    const r = await orcaCli<{ models?: ModelRow[] }>(args, 30_000)
     if (!r.ok) return { ok: true, models: [], reason: r.message }
-    return {
-      ok: true,
-      models: (r.result.models ?? []).map((m) => ({
-        id: m.id,
-        label: m.label,
-        description: m.description,
-        efforts: m.efforts ?? [],
-        effortsKnown: m.effortsKnown ?? true,
-        defaultEffort: m.defaultEffort,
-      })),
-    }
+    return { ok: true, models: modelRows(r.result.models) }
   })
 
   // The agents actually installed on this machine, so the picker only offers what can run

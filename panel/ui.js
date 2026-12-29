@@ -956,8 +956,9 @@ export async function openModelPicker(node) {
   selAgent.addEventListener('change', () => void setAgentPick(selAgent.value))
   let currentModels = []
   const fillEfforts = () => {
-    selEffort.innerHTML = `<option value="">${esc(view.t('effortDefault'))}</option>`
     const hit = currentModels.find((m) => m.id === selModel.value)
+    const def = hit?.defaultEffort
+    selEffort.innerHTML = `<option value="">${esc(def ? `${view.t('effortDefault')} (${def})` : view.t('effortDefault'))}</option>`
     for (const e of hit?.efforts ?? []) {
       const opt = document.createElement('option')
       opt.value = e.value
@@ -966,15 +967,19 @@ export async function openModelPicker(node) {
     }
   }
   const fillModels = async () => {
-    selModel.innerHTML = `<option value="">${esc(view.t('modelDefault'))}</option>`
     const models = await ask('agent.models.soft', { agent: selAgent.value })
     currentModels = models?.ok ? models.models ?? [] : []
+    selModel.innerHTML = `<option value="">${esc(view.t('modelDefault'))}</option>`
     for (const m of currentModels) {
       const opt = document.createElement('option')
       opt.value = m.id
       opt.textContent = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id
       selModel.append(opt)
     }
+    // Preselect the model Orca marks default, so the picker reflects reality instead of forcing
+    // an explicit choice.
+    const def = currentModels.find((m) => m.isDefault)
+    if (def) selModel.value = def.id
     fillEfforts()
   }
   await fillModels()
