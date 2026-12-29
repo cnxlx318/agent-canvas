@@ -875,6 +875,69 @@ kbd {
   right: 14px;
   margin: 0;
 }
+/* ---------- 草稿节点快捷条（空节点无会话，直接给转为创建卡片入口） ---------- */
+.draftbar {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  width: 380px;
+  padding: 10px 12px;
+  background: var(--orca-card);
+  border: 1px solid var(--orca-border);
+  border-radius: 14px;
+  box-shadow: 0 8px 26px rgb(0 0 0 / 50%);
+}
+.draftbar-badge {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--orca-primary);
+  background: rgb(34 197 94 / 15%);
+}
+.draftbar-hint {
+  flex: 1 1 60px;
+  min-width: 0;
+  color: var(--orca-muted-foreground);
+  font-size: 11px;
+  line-height: 1.3;
+}
+.draftbar-convert {
+  flex: none;
+  padding: 5px 10px;
+  border: none;
+  border-radius: 10px;
+  background: var(--orca-primary);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+.draftbar-convert:hover {
+  filter: brightness(1.1);
+}
+.draftbar-edit,
+.draftbar-del {
+  flex: none;
+  padding: 5px 8px;
+  border: 1px solid var(--orca-border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--orca-muted-foreground);
+  font-size: 12px;
+  cursor: pointer;
+}
+.draftbar-edit:hover {
+  color: var(--orca-card-foreground);
+  border-color: var(--orca-primary);
+}
+.draftbar-del:hover {
+  color: #fff;
+  border-color: #ef4444;
+  background: rgb(239 68 68 / 18%);
+}
 .nodebar > :nth-child(4) {
   margin-left: auto;
 }

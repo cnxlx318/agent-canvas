@@ -47,6 +47,13 @@ export function applyI18n() {
     $('nodebarSend').title = view.t('chatSend')
     $('nodebarOpen').title = view.t('chatTab')
   }
+  if ($('draftbar')) {
+    $('draftbarBadge').textContent = view.t('draftBadge')
+    $('draftbarHint').textContent = view.t('draftbarHint')
+    $('draftbarConvert').textContent = view.t('draftbarConvert')
+    $('draftbarEdit').textContent = view.t('draftbarEdit')
+    $('draftbarDel').textContent = view.t('draftbarDelete')
+  }
   renderInbox()
   renderTemplates()
   renderGroups()

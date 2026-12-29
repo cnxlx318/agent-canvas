@@ -100,6 +100,14 @@
           <button class="nodebar-send" id="nodebarSend" title="发送">↑</button>
           <input type="file" id="nodebarFile" hidden />
         </div>
+        <!-- 草稿节点快捷条：空节点没有会话，点它直接给「转为创建卡片」入口 -->
+        <div class="draftbar" id="draftbar" hidden>
+          <span class="draftbar-badge" id="draftbarBadge">草稿</span>
+          <span class="draftbar-hint" id="draftbarHint"></span>
+          <button class="draftbar-convert" id="draftbarConvert">转为创建卡片</button>
+          <button class="draftbar-edit" id="draftbarEdit">编辑内容</button>
+          <button class="draftbar-del" id="draftbarDel">删除</button>
+        </div>
       </main>
 
       <aside class="drawer" id="drawer" hidden aria-label="节点详情"></aside>

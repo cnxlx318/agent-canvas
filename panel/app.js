@@ -3,7 +3,7 @@
 'use strict'
 import { ask, board, cam, live, nodeSize, persistEdits, persistView, pushHistory, redo, sel, STATES, ui, undo, view, toast, clearCssCache } from './state.js'
 import { centerOn, computeBounds, draw, fitView, nodePosOf, resize, worldToScreen } from './render.js'
-import { applyI18n, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, openModelPicker, promptEdgeLabel, readAsBase64, renderGroups, renderInbox, renderTemplates } from './ui.js'
+import { applyI18n, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, openModelPicker, openNoteEditor, promptEdgeLabel, readAsBase64, renderGroups, renderInbox, renderTemplates } from './ui.js'
 import { iconUri } from './model-icons.js'
 
 const $ = (id) => document.getElementById(id)
@@ -550,6 +550,22 @@ async function addDraft(x, y, connectFrom) {
   } else if (answer?.reason) toast(String(answer.reason), true)
 }
 
+// 草稿 → 创建卡片：真实任务只经 Orca 自己的创建卡片诞生，草稿随即退场。
+async function convertDraft(id) {
+  const answer = await ask('node.draftConvert', { id })
+  if (answer?.ok) {
+    toast(view.t('created'))
+    await refreshSoon()
+  } else if (answer?.reason) toast(String(answer.reason), true)
+}
+// 删除草稿：不可撤销，连同连线一并移除（真实任务走 hide，不在此列）。
+async function deleteDraft(id, node) {
+  if (!confirm(view.t('deleteConfirm', node?.name ?? ''))) return
+  const answer = await ask('node.delete', { nodeId: id })
+  if (answer?.ok) await refreshSoon()
+  else if (answer?.reason) toast(String(answer.reason), true)
+}
+
 /** Ask for the edge content right after a wire lands（需求 5：内容必填）. */
 async function openLabelForEdge(from, to) {
   const id = `manual:${from}->${to}`
@@ -607,23 +623,11 @@ function ctxActions(detail) {
       const p = nodePosOf(id) ?? { x: wx, y: wy }
       await addDraft(p.x + 240, p.y)
     },
-    convert: async (id) => {
-      const answer = await ask('node.draftConvert', { id })
-      if (answer?.ok) {
-        toast(view.t('created'))
-        await refreshSoon()
-      } else if (answer?.reason) toast(String(answer.reason), true)
-    },
+    convert: (id) => convertDraft(id),
     remove: async (id) => {
       const node = live.nodes.get(id)
       if (!node) return
-      if (node.draft) {
-        if (!confirm(view.t('deleteConfirm', node.name))) return
-        const answer = await ask('node.delete', { nodeId: id })
-        if (answer?.ok) await refreshSoon()
-        else if (answer?.reason) toast(String(answer.reason), true)
-        return
-      }
+      if (node.draft) return deleteDraft(id, node)
       // A real Orca task is only removed from the canvas view by default（不伪装、不误删）.
       const answer = await ask('node.hide', { nodeId: id, hidden: true })
       if (answer?.ok) {
@@ -808,8 +812,44 @@ function sendFromBar() {
     else if (answer?.reason) toast(String(answer.reason), true)
   })
 }
-window.addEventListener('selection:changed', syncNodeBar)
-window.addEventListener('canvas:rendered', syncNodeBar)
+// 草稿节点：没有会话 → nodebar 不显示；改在卡下方浮出「转为创建卡片」快捷条。
+function syncDraftBar() {
+  const bar = $('draftbar')
+  if (!bar) return
+  const id = sel.nodes.size === 1 ? [...sel.nodes][0] : null
+  const node = id ? live.nodes.get(id) : null
+  if (!node || !node.draft || ui.drawer) {
+    bar.hidden = true
+    return
+  }
+  bar.hidden = false
+  const p = nodePosOf(node.id)
+  const s = nodeSize(node)
+  const a = worldToScreen(p.x, p.y + s.h)
+  const w = 380
+  bar.style.left = `${Math.max(4, Math.min(window.innerWidth - w - 4, a.x + (s.w * cam.scale) / 2 - w / 2))}px`
+  bar.style.top = `${a.y + 8}px`
+  $('draftbarBadge').textContent = view.t('draftBadge')
+  $('draftbarHint').textContent = view.t('draftbarHint')
+  $('draftbarConvert').textContent = view.t('draftbarConvert')
+  $('draftbarEdit').textContent = view.t('draftbarEdit')
+  $('draftbarDel').textContent = view.t('draftbarDelete')
+  bar.dataset.node = node.id
+}
+window.addEventListener('selection:changed', () => { syncNodeBar(); syncDraftBar() })
+window.addEventListener('canvas:rendered', () => { syncNodeBar(); syncDraftBar() })
+$('draftbarConvert').addEventListener('click', () => {
+  const id = $('draftbar').dataset.node
+  if (id) void convertDraft(id)
+})
+$('draftbarEdit').addEventListener('click', () => {
+  const id = $('draftbar').dataset.node
+  if (id) openNoteEditor(id)
+})
+$('draftbarDel').addEventListener('click', () => {
+  const id = $('draftbar').dataset.node
+  if (id) void deleteDraft(id, live.nodes.get(id))
+})
 $('nodebarSend').addEventListener('click', sendFromBar)
 // Enter = 换行（用户要求）；Ctrl+Enter = 发送。
 $('nodebarInput').addEventListener('keydown', (event) => {
