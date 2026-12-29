@@ -915,7 +915,14 @@ export async function openModelPicker(node) {
     <label>${esc(view.t('fModel'))}</label>
     <select id="selModel"></select>
     <label>${esc(view.t('fEffort'))}</label>
-    <select id="selEffort"></select>
+    <div id="effortWrap" class="effort-wrap" hidden>
+      <span id="effortLabel" class="effort-label"></span>
+      <div id="effortTrack" class="effort-track" role="slider" tabindex="0" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+        <div id="effortRange" class="effort-range"></div>
+        <div id="effortThumb" class="effort-thumb"></div>
+      </div>
+    </div>
+    <select id="selEffort" hidden></select>
     <div class="modal-actions">
       <button class="ghost" id="fCancel">${esc(view.t('cancel'))}</button>
       <button class="primary" id="fOk">${esc(view.t('save'))}</button>
@@ -955,10 +962,35 @@ export async function openModelPicker(node) {
   void setAgentPick(selAgent.value)
   selAgent.addEventListener('change', () => void setAgentPick(selAgent.value))
   let currentModels = []
+  const effortWrap = card.querySelector('#effortWrap')
+  const effortLabel = card.querySelector('#effortLabel')
+  const effortTrack = card.querySelector('#effortTrack')
+  const effortRange = card.querySelector('#effortRange')
+  const effortThumb = card.querySelector('#effortThumb')
+  let effortStops = []
+  let effortIndex = 0
+  const applyEffort = () => {
+    const e = effortStops[effortIndex]
+    if (!e) return
+    effortLabel.textContent = e.label
+    selEffort.value = e.value
+    const pct = effortStops.length > 1 ? (effortIndex / (effortStops.length - 1)) * 100 : 0
+    effortRange.style.width = `${pct}%`
+    effortThumb.style.left = `${pct}%`
+    effortTrack.setAttribute('aria-valuemax', String(effortStops.length - 1))
+    effortTrack.setAttribute('aria-valuenow', String(effortIndex))
+    effortTrack.setAttribute('aria-valuetext', e.label)
+  }
+  const setEffortIndex = (i) => {
+    if (i < 0 || i >= effortStops.length || i === effortIndex) return
+    effortIndex = i
+    applyEffort()
+  }
   const fillEfforts = () => {
     const hit = currentModels.find((m) => m.id === selModel.value)
+    effortStops = hit?.efforts ?? []
     selEffort.innerHTML = ''
-    for (const e of hit?.efforts ?? []) {
+    for (const e of effortStops) {
       const opt = document.createElement('option')
       opt.value = e.value
       opt.textContent = e.label
@@ -966,8 +998,38 @@ export async function openModelPicker(node) {
     }
     // Preselect the model's real default effort (e.g. medium/off), not an invented "默认".
     const def = hit?.defaultEffort
-    if (def && hit?.efforts?.some((e) => e.value === def)) selEffort.value = def
+    const defIdx = effortStops.findIndex((e) => e.value === def)
+    effortIndex = defIdx >= 0 ? defIdx : 0
+    effortWrap.hidden = effortStops.length === 0
+    selEffort.hidden = effortStops.length > 0
+    if (effortStops.length > 0) applyEffort()
   }
+  // Drag the thumb along the track (same interaction as Orca's effort slider).
+  effortTrack.addEventListener('pointerdown', (ev) => {
+    if (effortStops.length < 2) return
+    ev.preventDefault()
+    effortTrack.setPointerCapture(ev.pointerId)
+    const move = (e) => {
+      const rect = effortTrack.getBoundingClientRect()
+      const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
+      setEffortIndex(Math.round(ratio * (effortStops.length - 1)))
+    }
+    const up = () => {
+      effortTrack.removeEventListener('pointermove', move)
+      effortTrack.removeEventListener('pointerup', up)
+      effortTrack.removeEventListener('pointercancel', up)
+    }
+    effortTrack.addEventListener('pointermove', move)
+    effortTrack.addEventListener('pointerup', up)
+    effortTrack.addEventListener('pointercancel', up)
+    move(ev)
+  })
+  effortTrack.addEventListener('keydown', (ev) => {
+    if (ev.key === 'ArrowRight' || ev.key === 'ArrowUp') { ev.preventDefault(); setEffortIndex(effortIndex + 1) }
+    else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowDown') { ev.preventDefault(); setEffortIndex(effortIndex - 1) }
+    else if (ev.key === 'Home') { ev.preventDefault(); setEffortIndex(0) }
+    else if (ev.key === 'End') { ev.preventDefault(); setEffortIndex(effortStops.length - 1) }
+  })
   const fillModels = async () => {
     const models = await ask('agent.models.soft', { agent: selAgent.value })
     currentModels = models?.ok ? models.models ?? [] : []
