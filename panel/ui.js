@@ -931,18 +931,7 @@ export async function openModelPicker(node) {
   const selAgent = card.querySelector('#selAgent')
   const selModel = card.querySelector('#selModel')
   const selEffort = card.querySelector('#selEffort')
-  // Only agents that are actually installed can be picked — same rule Orca's own picker uses.
-  const installed = await ask('agent.installed', {})
-  const agents = installed?.ok && installed.agents.length > 0 ? installed.agents : ['omp']
-  for (const a of agents) {
-    const opt = document.createElement('option')
-    opt.value = a
-    opt.textContent = a
-    setOptionIcon(opt, await iconUri(a))
-    selAgent.append(opt)
-  }
-  selAgent.value = agents.includes(node.agent) ? node.agent : agents[0]
-  // 每个选项带官方图标（SVG 或 PNG data URI），选中行也显示。
+  // 每个选项带官方图标（SVG 或 PNG data URI），选中行也显示。必须在调用前定义（const 不提升）。
   const setOptionIcon = (opt, uri) => {
     if (!uri) return
     const wrap = document.createElement('span')
@@ -956,6 +945,17 @@ export async function openModelPicker(node) {
     }
     opt.appendChild(wrap)
   }
+  // Only agents that are actually installed can be picked — same rule Orca's own picker uses.
+  const installed = await ask('agent.installed', {})
+  const agents = installed?.ok && installed.agents.length > 0 ? installed.agents : ['omp']
+  for (const a of agents) {
+    const opt = document.createElement('option')
+    opt.value = a
+    opt.textContent = a
+    setOptionIcon(opt, await iconUri(a))
+    selAgent.append(opt)
+  }
+  selAgent.value = agents.includes(node.agent) ? node.agent : agents[0]
   let currentModels = []
   const fillEfforts = () => {
     selEffort.innerHTML = `<option value="">${esc(view.t('effortDefault'))}</option>`
