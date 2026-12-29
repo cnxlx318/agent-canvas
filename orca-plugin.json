@@ -28,7 +28,7 @@
     }
   ],
   "engines": {
-    "orca": ">=1.4.291"
+    "orca": ">=1.4.300"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -112,7 +112,8 @@
         "icon": "blocks",
         "tone": "accent",
         "tooltip": "无限画布：打开整页画布（Ctrl+Alt+F）",
-        "command": "agent-canvas.openPage"
+        "command": "agent-canvas.openPage",
+        "alignment": "left"
       }
     ],
     "settings": [
