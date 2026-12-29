@@ -975,14 +975,17 @@ export async function openModelPicker(node) {
   const effortNames = card.querySelector('#effortNames')
   let effortStops = []
   let effortIndex = 0
+  // Stops sit inset by the thumb radius (8px) so the end dots and thumb stay inside the track.
+  const posOf = (pct) => `calc(8px + (100% - 16px) * ${pct / 100})`
   const applyEffort = () => {
     const e = effortStops[effortIndex]
     if (!e) return
     effortLabel.textContent = e.label
     selEffort.value = e.value
     const pct = effortStops.length > 1 ? (effortIndex / (effortStops.length - 1)) * 100 : 0
-    effortRange.style.width = `${pct}%`
-    effortThumb.style.left = `${pct}%`
+    const pos = posOf(pct)
+    effortRange.style.width = pos
+    effortThumb.style.left = pos
     effortTrack.setAttribute('aria-valuemax', String(effortStops.length - 1))
     effortTrack.setAttribute('aria-valuenow', String(effortIndex))
     effortTrack.setAttribute('aria-valuetext', e.label)
@@ -1013,14 +1016,15 @@ export async function openModelPicker(node) {
     const n = effortStops.length
     effortStops.forEach((e, i) => {
       const pct = n > 1 ? (i / (n - 1)) * 100 : 0
+      const pos = posOf(pct)
       const dot = document.createElement('span')
       dot.className = 'effort-dot'
-      dot.style.left = `${pct}%`
+      dot.style.left = pos
       effortDots.append(dot)
       const name = document.createElement('span')
       name.className = 'effort-name'
       name.textContent = e.label
-      name.style.left = `${pct}%`
+      name.style.left = pos
       // Keep edge labels inside the row instead of half-hanging off it.
       name.style.transform = pct <= 0 ? 'translateX(0)' : pct >= 100 ? 'translateX(-100%)' : 'translateX(-50%)'
       effortNames.append(name)
@@ -1040,8 +1044,9 @@ export async function openModelPicker(node) {
     effortTrack.setPointerCapture(ev.pointerId)
     const move = (e) => {
       const rect = effortTrack.getBoundingClientRect()
-      const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
-      setEffortIndex(Math.round(ratio * (effortStops.length - 1)))
+      const usable = Math.max(1, rect.width - 16)
+      const x = Math.min(usable, Math.max(0, e.clientX - rect.left - 8))
+      setEffortIndex(Math.round((x / usable) * (effortStops.length - 1)))
     }
     const up = () => {
       effortTrack.removeEventListener('pointermove', move)

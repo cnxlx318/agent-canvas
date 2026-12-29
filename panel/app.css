@@ -1041,9 +1041,14 @@ details.more[open] > summary::before {
 }
 .effort-label {
   min-width: 52px;
+  padding: 3px 10px;
   font-size: 13px;
   font-weight: 600;
+  text-align: center;
   color: var(--orca-card-foreground);
+  border: 1px solid rgba(34, 197, 94, 0.55);
+  border-radius: 7px;
+  background: rgba(34, 197, 94, 0.1);
 }
 .effort-slider {
   flex: 1;
