@@ -806,6 +806,8 @@ kbd {
   font: inherit;
   font-size: 15px;
   line-height: 1.5;
+  padding: 0 2px;
+  align-self: flex-start;
 }
 .nodebar-dot {
   width: 11px;
