@@ -114,6 +114,9 @@ export function buildScene(input: SceneInput): Snapshot {
   const connectedHostIds = new Set(input.hosts.filter((h) => h.kind === 'local' || h.connected !== false).map((h) => h.id))
   const hostConnected = (hostId: string | null): boolean => !hostId || hostId === 'local' || connectedHostIds.has(hostId)
 
+  const botDefaultAgent = new Map<string, string>()
+  for (const b of input.bots) if (b.agent) botDefaultAgent.set(b.name, b.agent)
+
   // 1. Worktrees → nodes. A worktree is the doc's "task instance with its own workspace/session".
   for (const wt of input.psWorktrees) {
     const agents = flattenAgents(wt.agents)
@@ -133,7 +136,9 @@ export function buildScene(input: SceneInput): Snapshot {
       purpose: firstLine(wt.comment),
       host: wt.hostId ?? 'local',
       hostConnected: connected,
-      agent: primary?.agentType ?? null,
+      // Bot nodes show the bot's default agent (what bot set changes), not the session's agentType
+      // (which stays on the old agent until the session is restarted).
+      agent: wt.bot ? botDefaultAgent.get(wt.bot) ?? primary?.agentType ?? null : primary?.agentType ?? null,
       state,
       summary,
       taskTitle: primary?.taskTitle ?? null,
