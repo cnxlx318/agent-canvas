@@ -317,6 +317,22 @@ async function syncOrcaIcons(): Promise<Record<string, string> | null> {
   if (codex) out.codex = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${codex}"/></svg>`
   const omp = paths.get('m')
   if (omp) out.omp = `<svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="ompIconGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="oklch(0.7 0.24 340)"/><stop offset=".5" stop-color="oklch(0.62 0.21 295)"/><stop offset="1" stop-color="oklch(0.81 0.14 200)"/></linearGradient></defs><path fill="url(#ompIconGrad)" d="${omp}"/></svg>`
+  // pi 有两条 path（evenodd 外框 + 内块），单独抓 function p 的两个 d。
+  const piSeg = chunk.slice(chunk.indexOf('function p(e){'), chunk.indexOf('function p(e){') + 1500)
+  const piPaths = [...piSeg.matchAll(/d:`([^`]+)`/g)].map((x) => x[1])
+  if (piPaths[0]) {
+    out.pi =
+      `<svg viewBox="0 0 800 800" fill="currentColor" aria-hidden="true">` +
+      `<path fill-rule="evenodd" d="${piPaths[0]}"/>` +
+      (piPaths[1] ? `<path d="${piPaths[1]}"/>` : '') +
+      `</svg>`
+  }
+  // openclaw/dsh/zcode 没有 SVG 路径，Orca 用内嵌 PNG data URI；照抄进 storage。
+  const pngRe = /([a-z-]+):`data:image\/png;base64,([^`]+)`/g
+  let pm: RegExpExecArray | null
+  while ((pm = pngRe.exec(chunk)) !== null) {
+    if (['openclaw', 'dsh', 'zcode'].includes(pm[1])) out[pm[1]] = `data:image/png;base64,${pm[2]}`
+  }
   return Object.keys(out).length > 0 ? out : null
 }
 

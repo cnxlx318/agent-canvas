@@ -4,7 +4,7 @@
 import { ask, board, cam, live, nodeSize, persistEdits, persistView, pushHistory, redo, sel, STATES, ui, undo, view, toast, clearCssCache } from './state.js'
 import { centerOn, computeBounds, draw, fitView, nodePosOf, resize, worldToScreen } from './render.js'
 import { applyI18n, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, openModelPicker, promptEdgeLabel, readAsBase64, renderGroups, renderInbox, renderTemplates } from './ui.js'
-import { iconFor } from './model-icons.js'
+import { iconUri } from './model-icons.js'
 
 const $ = (id) => document.getElementById(id)
 const app = $('app')
@@ -777,9 +777,17 @@ function syncNodeBar() {
   model.querySelector('.name').textContent = node.agent ?? view.t('none')
   model.title = view.t('changeModelHint')
   model.onclick = () => void openModelPicker(node)
-  void iconFor(node.agent).then((svg) => {
+  void iconUri(node.agent).then((uri) => {
     const g = model.querySelector('.glyph')
-    if (g && svg) g.innerHTML = svg
+    if (g && uri) {
+      if (uri.startsWith('<svg')) g.innerHTML = uri
+      else {
+        const img = document.createElement('img')
+        img.src = uri
+        img.alt = ''
+        g.append(img)
+      }
+    }
   })
   $('nodebarInput').dataset.node = node.id
 }

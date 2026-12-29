@@ -4,7 +4,7 @@
 'use strict'
 import { ask, board, cam, live, sel, STATES, toast, ui, view, pushHistory, persistEdits, nodeSize } from './state.js'
 import { draw, flyTo, toggleExpand } from './render.js'
-import { iconFor } from './model-icons.js'
+import { iconUri } from './model-icons.js'
 import { mascotAvatar } from './mascots.js'
 
 const $ = (id) => document.getElementById(id)
@@ -709,9 +709,17 @@ export function chatSection(node) {
   modelBtn.title = view.t('changeModelHint')
   modelBtn.addEventListener('click', () => void openModelPicker(node))
   badges.append(modelBtn)
-  void iconFor(node.agent).then((svg) => {
+  void iconUri(node.agent).then((uri) => {
     const g = modelBtn.querySelector('.glyph')
-    if (g && svg) g.innerHTML = svg
+    if (g && uri) {
+      if (uri.startsWith('<svg')) g.innerHTML = uri
+      else {
+        const img = document.createElement('img')
+        img.src = uri
+        img.alt = ''
+        g.append(img)
+      }
+    }
   })
   // Bot 节点在抽屉里也显示官方吉祥物头像（和 nodebar、画布节点同一套 storage 同步）。
   if (node.bot && node.avatar) {

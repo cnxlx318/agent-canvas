@@ -1002,10 +1002,12 @@ details.more[open] > summary::before {
   color: var(--orca-primary);
   font-weight: 700;
 }
-.model-pill .glyph svg {
+.model-pill .glyph svg,
+.model-pill .glyph img {
   width: 100%;
   height: 100%;
   display: block;
+  object-fit: contain;
 }
 .model-pill .chev {
   color: var(--orca-muted-foreground);
