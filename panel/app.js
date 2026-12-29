@@ -761,15 +761,21 @@ function syncNodeBar() {
   const a = worldToScreen(p.x, p.y + s.h)
   const b = worldToScreen(p.x + s.w, p.y + s.h)
   bar.hidden = false
-  bar.style.left = `${Math.max(4, a.x)}px`
+  const nodeW = Math.max(b.x - a.x, 320)
+  bar.style.left = `${Math.max(4, Math.min(window.innerWidth - nodeW - 4, a.x))}px`
   bar.style.top = `${b.y + 6}px`
-  bar.style.width = `${Math.max(180, Math.min(460, b.x - a.x))}px`
+  // Wider than the node is fine (遮住其他节点没关系): a long input beats a cramped one.
+  bar.style.width = `${Math.min(nodeW + 120, 640)}px`
   const dot = $('nodebarDot')
   const meta = STATES[node.state] ?? STATES.idle
   dot.style.background = `var(${meta.color})`
   dot.title = view.stateLabel(node.state)
+  const model = $('nodebarModel')
+  model.textContent = node.agent ?? view.t('none')
+  model.title = view.t('chatReadonlyHint')
   $('nodebarInput').dataset.node = node.id
 }
+$('nodebarMic').addEventListener('click', () => toast(view.t('micUnavailable'), true))
 function sendFromBar() {
   const input = $('nodebarInput')
   const nodeId = input.dataset.node

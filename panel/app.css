@@ -836,6 +836,16 @@ kbd {
 .nodebar-send:hover {
   filter: brightness(1.1);
 }
+.nodebar-model {
+  flex: none;
+  font-size: 12px;
+  color: var(--orca-muted-foreground);
+  border: 1px solid var(--orca-border);
+  border-radius: 999px;
+  padding: 3px 10px;
+  white-space: nowrap;
+  cursor: default;
+}
 
 /* ---------- 抽屉「更多」折叠区 ---------- */
 details.more > summary {
