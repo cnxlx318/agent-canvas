@@ -813,9 +813,11 @@ $('nodebarInput').addEventListener('keydown', (event) => {
     sendFromBar()
   }
 })
-$('nodebarOpen').addEventListener('click', () => {
-  const nodeId = $('nodebarInput').dataset.node
-  if (nodeId) openDrawer(nodeId)
+$('nodebarFull').addEventListener('click', () => {
+  const bar = $('nodebar')
+  bar.classList.toggle('nodebar-big')
+  $('nodebarFull').textContent = bar.classList.contains('nodebar-big') ? '⤡' : '⛶'
+  $('nodebarFull').title = bar.classList.contains('nodebar-big') ? view.t('chatFullscreenExit') : view.t('chatFullscreen')
 })
 $('nodebarAttach').addEventListener('click', () => {
   $('nodebarFile').value = ''

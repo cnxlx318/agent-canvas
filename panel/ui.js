@@ -45,7 +45,6 @@ export function applyI18n() {
   if (nbInput) {
     nbInput.placeholder = view.lang === 'zh' ? '给该 Agent 发消息…' : 'Message this agent…'
     $('nodebarSend').title = view.t('chatSend')
-    $('nodebarOpen').title = view.t('chatTab')
   }
   renderInbox()
   renderTemplates()

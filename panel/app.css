@@ -838,6 +838,18 @@ kbd {
   border-radius: 20px;
   box-shadow: 0 8px 26px rgb(0 0 0 / 50%);
 }
+.nodebar.nodebar-big {
+  position: fixed;
+  inset: 5vh 8vw;
+  z-index: 60;
+  border-radius: 12px;
+  padding: 20px 24px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 55%);
+}
+.nodebar.nodebar-big textarea {
+  min-height: 300px;
+  max-height: 60vh;
+}
 .nodebar textarea {
   flex: 1 1 100%;
   min-width: 0;
