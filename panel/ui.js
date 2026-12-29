@@ -917,9 +917,13 @@ export async function openModelPicker(node) {
     <label>${esc(view.t('fEffort'))}</label>
     <div id="effortWrap" class="effort-wrap" hidden>
       <span id="effortLabel" class="effort-label"></span>
-      <div id="effortTrack" class="effort-track" role="slider" tabindex="0" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
-        <div id="effortRange" class="effort-range"></div>
-        <div id="effortThumb" class="effort-thumb"></div>
+      <div class="effort-slider">
+        <div id="effortTrack" class="effort-track" role="slider" tabindex="0" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+          <div id="effortRange" class="effort-range"></div>
+          <div id="effortDots" class="effort-dots"></div>
+          <div id="effortThumb" class="effort-thumb"></div>
+        </div>
+        <div id="effortNames" class="effort-names"></div>
       </div>
     </div>
     <select id="selEffort" hidden></select>
@@ -967,6 +971,8 @@ export async function openModelPicker(node) {
   const effortTrack = card.querySelector('#effortTrack')
   const effortRange = card.querySelector('#effortRange')
   const effortThumb = card.querySelector('#effortThumb')
+  const effortDots = card.querySelector('#effortDots')
+  const effortNames = card.querySelector('#effortNames')
   let effortStops = []
   let effortIndex = 0
   const applyEffort = () => {
@@ -980,6 +986,11 @@ export async function openModelPicker(node) {
     effortTrack.setAttribute('aria-valuemax', String(effortStops.length - 1))
     effortTrack.setAttribute('aria-valuenow', String(effortIndex))
     effortTrack.setAttribute('aria-valuetext', e.label)
+    // Highlight the reached dot and its name; dim the rest.
+    const dots = effortDots.children
+    for (let i = 0; i < dots.length; i++) dots[i].classList.toggle('on', i <= effortIndex)
+    const names = effortNames.children
+    for (let i = 0; i < names.length; i++) names[i].classList.toggle('on', i === effortIndex)
   }
   const setEffortIndex = (i) => {
     if (i < 0 || i >= effortStops.length || i === effortIndex) return
@@ -996,6 +1007,24 @@ export async function openModelPicker(node) {
       opt.textContent = e.label
       selEffort.append(opt)
     }
+    // One dot + name per stop, evenly spaced; the thumb snaps to these.
+    effortDots.innerHTML = ''
+    effortNames.innerHTML = ''
+    const n = effortStops.length
+    effortStops.forEach((e, i) => {
+      const pct = n > 1 ? (i / (n - 1)) * 100 : 0
+      const dot = document.createElement('span')
+      dot.className = 'effort-dot'
+      dot.style.left = `${pct}%`
+      effortDots.append(dot)
+      const name = document.createElement('span')
+      name.className = 'effort-name'
+      name.textContent = e.label
+      name.style.left = `${pct}%`
+      // Keep edge labels inside the row instead of half-hanging off it.
+      name.style.transform = pct <= 0 ? 'translateX(0)' : pct >= 100 ? 'translateX(-100%)' : 'translateX(-50%)'
+      effortNames.append(name)
+    })
     // Preselect the model's real default effort (e.g. medium/off), not an invented "默认".
     const def = hit?.defaultEffort
     const defIdx = effortStops.findIndex((e) => e.value === def)

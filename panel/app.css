@@ -1045,11 +1045,15 @@ details.more[open] > summary::before {
   font-weight: 600;
   color: var(--orca-card-foreground);
 }
+.effort-slider {
+  flex: 1;
+  min-width: 0;
+  padding-bottom: 14px; /* room for the stop names under the track */
+}
 .effort-track {
   position: relative;
-  flex: 1;
-  height: 6px;
-  border-radius: 3px;
+  height: 10px;
+  border-radius: 5px;
   background: var(--orca-input);
   cursor: pointer;
   touch-action: none;
@@ -1062,20 +1066,53 @@ details.more[open] > summary::before {
   position: absolute;
   inset-block: 0;
   left: 0;
-  border-radius: 3px;
+  border-radius: 5px;
   background: #22c55e;
+}
+.effort-dots {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.effort-dot {
+  position: absolute;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--orca-muted-foreground);
+  transform: translate(-50%, -50%);
+}
+.effort-dot.on {
+  background: #fff;
 }
 .effort-thumb {
   position: absolute;
   top: 50%;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: #fff;
-  border: 1px solid #22c55e;
+  border: 2px solid #22c55e;
   transform: translate(-50%, -50%);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
   pointer-events: none;
+}
+.effort-names {
+  position: relative;
+  height: 14px;
+  margin-top: 3px;
+  font-size: 10px;
+  color: var(--orca-muted-foreground);
+}
+.effort-name {
+  position: absolute;
+  top: 0;
+  white-space: nowrap;
+}
+.effort-name.on {
+  color: var(--orca-card-foreground);
+  font-weight: 600;
 }
 .model-pill .chev {
   color: var(--orca-muted-foreground);
