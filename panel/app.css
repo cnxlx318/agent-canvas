@@ -1040,8 +1040,9 @@ details.more[open] > summary::before {
   margin-top: 4px;
 }
 .effort-label {
-  min-width: 52px;
-  padding: 3px 10px;
+  width: 72px;
+  flex-shrink: 0;
+  padding: 3px 8px;
   font-size: 13px;
   font-weight: 600;
   text-align: center;
@@ -1090,6 +1091,9 @@ details.more[open] > summary::before {
 }
 .effort-dot.on {
   background: #fff;
+  border: 2px solid #22c55e;
+  width: 9px;
+  height: 9px;
 }
 .effort-thumb {
   position: absolute;
@@ -1097,11 +1101,18 @@ details.more[open] > summary::before {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #fff;
+  background: transparent;
   border: 2px solid #22c55e;
   transform: translate(-50%, -50%);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
   pointer-events: none;
+}
+.effort-thumb::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  background: #fff;
 }
 .effort-names {
   position: relative;
