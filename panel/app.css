@@ -571,6 +571,18 @@ button:disabled {
   background: var(--orca-background);
   padding: 6px 8px;
   white-space: pre-wrap;
+  scrollbar-width: thin;
+  scrollbar-color: var(--orca-muted-foreground) transparent;
+}
+.diff::-webkit-scrollbar {
+  width: 8px;
+}
+.diff::-webkit-scrollbar-track {
+  background: transparent;
+}
+.diff::-webkit-scrollbar-thumb {
+  background: var(--orca-muted-foreground);
+  border-radius: 4px;
 }
 .diff .del {
   color: var(--orca-destructive);
@@ -623,6 +635,21 @@ button:disabled {
   border: 1px solid var(--orca-border);
   border-radius: var(--orca-radius, 6px);
   padding: 16px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--orca-muted-foreground) transparent;
+}
+.modal-card::-webkit-scrollbar {
+  width: 8px;
+}
+.modal-card::-webkit-scrollbar-track {
+  background: transparent;
+}
+.modal-card::-webkit-scrollbar-thumb {
+  background: var(--orca-muted-foreground);
+  border-radius: 4px;
+}
+.modal-card::-webkit-scrollbar-thumb:hover {
+  background: var(--orca-card-foreground);
 }
 .modal-card h3 {
   margin: 0 0 10px;
@@ -926,6 +953,21 @@ details.more[open] > summary::before {
   border-radius: 8px;
   background: var(--orca-input);
   font-size: 13px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--orca-muted-foreground) transparent;
+}
+.chat-stream::-webkit-scrollbar {
+  width: 8px;
+}
+.chat-stream::-webkit-scrollbar-track {
+  background: transparent;
+}
+.chat-stream::-webkit-scrollbar-thumb {
+  background: var(--orca-muted-foreground);
+  border-radius: 4px;
+}
+.chat-stream::-webkit-scrollbar-thumb:hover {
+  background: var(--orca-card-foreground);
 }
 .chat-line {
   display: flex;
