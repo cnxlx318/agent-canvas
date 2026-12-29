@@ -824,9 +824,12 @@ $('nodebarOpen').addEventListener('click', () => {
 })
 $('nodebarFull').addEventListener('click', () => {
   const bar = $('nodebar')
-  bar.classList.toggle('nodebar-big')
-  $('nodebarFull').textContent = bar.classList.contains('nodebar-big') ? '⤡' : '⛶'
-  $('nodebarFull').title = bar.classList.contains('nodebar-big') ? view.t('chatFullscreenExit') : view.t('chatFullscreen')
+  const big = bar.classList.toggle('nodebar-big')
+  // 立即切换尺寸：进入全屏清掉内联定位（CSS inset 生效），退出时按节点重新定位。
+  if (big) bar.style.left = bar.style.top = bar.style.width = ''
+  else syncNodeBar()
+  $('nodebarFull').textContent = big ? '⤡' : '⛶'
+  $('nodebarFull').title = big ? view.t('chatFullscreenExit') : view.t('chatFullscreen')
 })
 $('nodebarAttach').addEventListener('click', () => {
   $('nodebarFile').value = ''
