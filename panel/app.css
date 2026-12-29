@@ -865,6 +865,13 @@ kbd {
   line-height: 1.5;
   padding: 0;
 }
+/* 全屏按钮固定在会话框右上角，不占按钮行位置 */
+.nodebar > #nodebarFull {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  margin: 0;
+}
 .nodebar > :nth-child(4) {
   margin-left: auto;
 }
