@@ -913,9 +913,9 @@ export async function openModelPicker(node) {
     <label>${esc(view.t('fAgent'))}</label>
     <div class="agent-row"><span id="agentPick"></span><select id="selAgent"></select></div>
     <label>${esc(view.t('fModel'))}</label>
-    <select id="selModel"><option value="">${esc(view.t('modelDefault'))}</option></select>
+    <select id="selModel"></select>
     <label>${esc(view.t('fEffort'))}</label>
-    <select id="selEffort"><option value="">${esc(view.t('effortDefault'))}</option></select>
+    <select id="selEffort"></select>
     <div class="modal-actions">
       <button class="ghost" id="fCancel">${esc(view.t('cancel'))}</button>
       <button class="primary" id="fOk">${esc(view.t('save'))}</button>
@@ -957,27 +957,28 @@ export async function openModelPicker(node) {
   let currentModels = []
   const fillEfforts = () => {
     const hit = currentModels.find((m) => m.id === selModel.value)
-    const def = hit?.defaultEffort
-    selEffort.innerHTML = `<option value="">${esc(def ? `${view.t('effortDefault')} (${def})` : view.t('effortDefault'))}</option>`
+    selEffort.innerHTML = ''
     for (const e of hit?.efforts ?? []) {
       const opt = document.createElement('option')
       opt.value = e.value
       opt.textContent = e.label
       selEffort.append(opt)
     }
+    // Preselect the model's real default effort (e.g. medium/off), not an invented "默认".
+    const def = hit?.defaultEffort
+    if (def && hit?.efforts?.some((e) => e.value === def)) selEffort.value = def
   }
   const fillModels = async () => {
     const models = await ask('agent.models.soft', { agent: selAgent.value })
     currentModels = models?.ok ? models.models ?? [] : []
-    selModel.innerHTML = `<option value="">${esc(view.t('modelDefault'))}</option>`
+    selModel.innerHTML = ''
     for (const m of currentModels) {
       const opt = document.createElement('option')
       opt.value = m.id
       opt.textContent = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id
       selModel.append(opt)
     }
-    // Preselect the model Orca marks default, so the picker reflects reality instead of forcing
-    // an explicit choice.
+    // Preselect the model Orca marks default (isDefault), so the picker reflects reality.
     const def = currentModels.find((m) => m.isDefault)
     if (def) selModel.value = def.id
     fillEfforts()
