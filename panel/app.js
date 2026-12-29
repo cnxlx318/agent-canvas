@@ -762,13 +762,18 @@ function syncNodeBar() {
   const a = worldToScreen(p.x, p.y + s.h)
   const b = worldToScreen(p.x + s.w, p.y + s.h)
   bar.hidden = false
-  const nodeW = b.x - a.x
-  // Bigger and wider than the node: the bar may cover other nodes (user asked for this).
-  const w = Math.min(Math.max(nodeW + 200, 560), 960)
-  const top = worldToScreen(p.x, p.y + s.h).y
-  bar.style.left = `${Math.max(4, Math.min(window.innerWidth - w - 4, a.x + nodeW / 2 - w / 2))}px`
-  bar.style.top = `${top + 8}px`
-  bar.style.width = `${w}px`
+  if (bar.classList.contains('nodebar-big')) {
+    // 全屏模式：位置/尺寸由 CSS 控制，清掉跟随节点的内联定位，否则内联样式会覆盖 inset 把面板压回小条。
+    bar.style.left = bar.style.top = bar.style.width = ''
+  } else {
+    const nodeW = b.x - a.x
+    // Bigger and wider than the node: the bar may cover other nodes (user asked for this).
+    const w = Math.min(Math.max(nodeW + 200, 560), 960)
+    const top = worldToScreen(p.x, p.y + s.h).y
+    bar.style.left = `${Math.max(4, Math.min(window.innerWidth - w - 4, a.x + nodeW / 2 - w / 2))}px`
+    bar.style.top = `${top + 8}px`
+    bar.style.width = `${w}px`
+  }
   const dot = $('nodebarDot')
   const meta = STATES[node.state] ?? STATES.idle
   dot.style.background = `var(${meta.color})`

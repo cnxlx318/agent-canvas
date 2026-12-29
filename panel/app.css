@@ -847,8 +847,10 @@ kbd {
   box-shadow: 0 12px 40px rgb(0 0 0 / 55%);
 }
 .nodebar.nodebar-big textarea {
-  min-height: 300px;
-  max-height: 60vh;
+  /* 全屏面板内容高 90vh - padding(40)；给首行(34)+按钮行(36)+两条 gap(24) 留足余量，
+     textarea 占剩余高度并内部滚动，保证按钮行不会顶出面板。 */
+  min-height: calc(90vh - 160px);
+  max-height: calc(90vh - 160px);
 }
 .nodebar textarea {
   flex: 1 1 100%;
