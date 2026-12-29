@@ -783,11 +783,10 @@ kbd {
 .nodebar {
   position: absolute;
   z-index: 30;
-  display: grid;
-  grid-template-columns: auto auto 1fr auto auto auto auto;
-  grid-template-rows: 1fr auto;
-  gap: 10px 12px;
-  width: 720px;
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  min-height: 128px;
   padding: 14px 18px;
   background: var(--orca-card);
   border: 1px solid var(--orca-border);
@@ -795,10 +794,10 @@ kbd {
   box-shadow: 0 8px 26px rgb(0 0 0 / 50%);
 }
 .nodebar textarea {
-  grid-column: 1 / -1;
-  grid-row: 1;
+  flex: 1;
   min-width: 0;
-  min-height: 0;
+  min-height: 96px;
+  max-height: 220px;
   resize: none;
   background: transparent;
   border: none;
@@ -807,21 +806,18 @@ kbd {
   font: inherit;
   font-size: 15px;
   line-height: 1.5;
-  padding: 0 2px;
+  padding: 0;
+  align-self: flex-start;
 }
 .nodebar-dot {
-  grid-column: 2;
-  grid-row: 2;
-  justify-self: center;
   width: 11px;
   height: 11px;
   border-radius: 50%;
-  margin-bottom: 11px;
+  flex: none;
+  margin-bottom: 14px;
   background: var(--state-idle);
 }
 .nodebar-icon {
-  grid-row: 2;
-  justify-self: center;
   width: 30px;
   height: 30px;
   border-radius: 50%;
@@ -836,15 +832,14 @@ kbd {
   justify-content: center;
   text-align: center;
   padding: 0;
+  flex: none;
+  margin-bottom: 4px;
 }
 .nodebar-icon:hover {
   color: var(--orca-card-foreground);
   border-color: var(--orca-primary);
 }
 .nodebar-send {
-  grid-column: 7;
-  grid-row: 2;
-  justify-self: center;
   width: 34px;
   height: 34px;
   border-radius: 50%;
@@ -859,17 +854,17 @@ kbd {
   justify-content: center;
   text-align: center;
   padding: 0;
+  flex: none;
+  margin-bottom: 2px;
 }
 .nodebar-send:hover {
   filter: brightness(1.1);
 }
 .nodebar-model {
-  grid-column: 4;
-  grid-row: 2;
-  justify-self: center;
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex: none;
   font-size: 12px;
   color: var(--orca-card-foreground);
   border: 1px solid var(--orca-border);
@@ -877,6 +872,7 @@ kbd {
   padding: 3px 8px;
   white-space: nowrap;
   cursor: pointer;
+  margin-bottom: 8px;
   background: transparent;
 }
 .nodebar-model:hover {
