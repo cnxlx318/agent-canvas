@@ -1406,26 +1406,34 @@ function k(base: string): string {
     return { ok: true, models: (r.result.models ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description })) }
   })
 
-  orca.panels.handle('agent.modelSet', async ({ nodeId, model, effort }) => {
+  // The agents actually installed on this machine, so the picker only offers what can run
+  // (Orca updates or a new install change the list; every open re-reads it).
+  orca.panels.handle('agent.installed', async () => {
+    const agents = await testHooks.deps.agentsInstalled()
+    return { ok: true, agents }
+  })
+
+  orca.panels.handle('agent.modelSet', async ({ nodeId, model, effort, agent }) => {
     if (!lastSnapshot) await refresh(false)
     const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
     if (!node) return { ok: false, reason: '节点不存在' }
     if (node.bot) {
       const args = ['bot', 'set', '--bot', node.bot]
+      if (agent) args.push('--agent', agent)
       if (model) args.push('--model', model)
       if (effort) args.push('--effort', effort)
       const r = await orcaCli(args, 30_000)
       if (!r.ok) return { ok: false, reason: r.message }
-      await audit('bot.set', `${node.bot} → ${model ?? '默认模型'}${effort ? `/${effort}` : ''}`)
+      await audit('bot.set', `${node.bot} → ${agent ?? node.agent ?? '默认'} / ${model ?? '默认模型'}${effort ? `/${effort}` : ''}`)
       return { ok: true }
     }
     if (!node.worktreeId) return { ok: false, reason: '该节点还没有工作区，无法切换模型' }
-    const args = ['agent', 'launch', '--agent', node.agent ?? 'omp', '--worktree', node.worktreeId]
+    const args = ['agent', 'launch', '--agent', agent ?? node.agent ?? 'omp', '--worktree', node.worktreeId]
     if (model) args.push('--model', model)
     if (effort) args.push('--effort', effort)
     const r = await orcaCli(args, 60_000)
     if (!r.ok) return { ok: false, reason: r.message }
-    await audit('agent.relaunch', `${node.name} → ${model ?? '默认模型'}${effort ? `/${effort}` : ''}`)
+    await audit('agent.relaunch', `${node.name} → ${agent ?? node.agent ?? '默认'} / ${model ?? '默认模型'}${effort ? `/${effort}` : ''}`)
     return { ok: true }
   })
 

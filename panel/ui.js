@@ -902,6 +902,8 @@ export async function openModelPicker(node) {
   card.innerHTML = `
     <h3>${esc(node.name)} · ${esc(view.t('changeModel'))}</h3>
     <p style="color:var(--orca-muted-foreground);font-size:12px">${esc(view.t('changeModelHint'))}</p>
+    <label>${esc(view.t('fAgent'))}</label>
+    <select id="selAgent"></select>
     <label>${esc(view.t('fModel'))}</label>
     <select id="selModel"><option value="">${esc(view.t('modelDefault'))}</option></select>
     <label>${esc(view.t('fEffort'))}</label>
@@ -918,20 +920,36 @@ export async function openModelPicker(node) {
   modal.onclick = (e) => {
     if (e.target === modal) close()
   }
-  const sel2 = card.querySelector('#selModel')
-  const models = await ask('agent.models', { agent: node.agent || undefined })
-  if (models?.ok) {
-    for (const m of models.models ?? []) {
-      const opt = document.createElement('option')
-      opt.value = m.id
-      opt.textContent = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id
-      sel2.append(opt)
+  const selAgent = card.querySelector('#selAgent')
+  const selModel = card.querySelector('#selModel')
+  // Only agents that are actually installed can be picked — same rule Orca's own picker uses.
+  const installed = await ask('agent.installed', {})
+  const agents = installed?.ok && installed.agents.length > 0 ? installed.agents : ['omp']
+  for (const a of agents) {
+    const opt = document.createElement('option')
+    opt.value = a
+    opt.textContent = a
+    selAgent.append(opt)
+  }
+  selAgent.value = agents.includes(node.agent) ? node.agent : agents[0]
+  const fillModels = async () => {
+    selModel.innerHTML = `<option value="">${esc(view.t('modelDefault'))}</option>`
+    const models = await ask('agent.models', { agent: selAgent.value })
+    if (models?.ok) {
+      for (const m of models.models ?? []) {
+        const opt = document.createElement('option')
+        opt.value = m.id
+        opt.textContent = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id
+        selModel.append(opt)
+      }
     }
   }
+  await fillModels()
+  selAgent.addEventListener('change', () => void fillModels())
   card.querySelector('#fOk').addEventListener('click', async () => {
-    const model = sel2.value || undefined
+    const model = selModel.value || undefined
     const effort = card.querySelector('#selEffort').value.trim() || undefined
-    const answer = await ask('agent.modelSet', { nodeId: node.id, model, effort })
+    const answer = await ask('agent.modelSet', { nodeId: node.id, model, effort, agent: selAgent.value })
     if (answer?.ok) {
       close()
       toast(view.t('modelChanged'))
@@ -1277,11 +1295,14 @@ function renderDiff(before, after) {
 
 // ---------- create dialog (doc P1-8: same fields as Orca's own create flow) ----------
 /** `kind` preselects the segment (menu 新建 Bot/Git 任务); `prefill` fills name+purpose (复制节点). */
-export function openCreate(template, at, kind, prefill) {
+export async function openCreate(template, at, kind, prefill) {
   const modal = $('modal')
   const card = $('modalCard')
   modal.hidden = false
   const positions = at ?? { x: (-cam.x + window.innerWidth / 2) / cam.scale, y: (-cam.y + window.innerHeight / 2) / cam.scale }
+  // The agent list is read live so a newly installed agent shows up here too (Orca's own rule).
+  const installed = await ask('agent.installed', {})
+  const agentList = installed?.ok && installed.agents.length > 0 ? installed.agents : ['claude', 'codex', 'omp']
   card.innerHTML = `
     <h3>${esc(view.t('createTitle'))}</h3>
     <div class="seg" role="group" aria-label="${esc(view.t('createTitle'))}">
@@ -1305,7 +1326,7 @@ export function openCreate(template, at, kind, prefill) {
     <div id="rowHost"><label>${esc(view.t('fHost'))}</label>
     <select id="fHost">${live.hosts.map((h) => `<option value="${esc(h.id)}">${esc(h.name || h.id)}</option>`).join('') || `<option value="local">${esc(view.t('localFirst'))}</option>`}</select></div>
     <div id="rowAgent"><label>${esc(view.t('fAgent'))}</label>
-    <select id="fAgent">${(live.agents.length ? live.agents : ['claude', 'codex', 'omp']).map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join('')}</select></div>
+    <select id="fAgent">${agentList.map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join('')}</select></div>
     <div id="projRow" hidden>
       <label>${esc(view.t('fProject'))}</label>
       <select id="fProject">${live.projects.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select>

@@ -140,9 +140,11 @@ declare module 'orca' {
     'offer.steps': { input: { key: string; done: number[] }; output: { ok: boolean } }
     /** Models a provider offers for an agent, for the panel's model picker. */
     'agent.models': { input: { agent?: string }; output: { ok: boolean; models?: { id: string; label?: string; description?: string }[]; reason?: string } }
+    /** Agents installed on this machine (live read; the picker offers exactly these). */
+    'agent.installed': { input: Record<string, never>; output: { ok: boolean; agents: string[]; reason?: string } }
     /** Change the model / effort: Bot uses `bot set` (future chats + automations, chats switch
      *  on their next turn); a plain agent is relaunched with the new model. */
-    'agent.modelSet': { input: { nodeId: string; model?: string; effort?: string }; output: { ok: boolean; reason?: string } }
+    'agent.modelSet': { input: { nodeId: string; model?: string; effort?: string; agent?: string }; output: { ok: boolean; reason?: string } }
     /** Import a flow file exported by 导出流程: stored as a reusable flow template. */
     'flow.import': {
       input: { name: string; members: FlowMember[]; edges: { from: number; to: number }[] }
