@@ -845,15 +845,31 @@ kbd {
   filter: brightness(1.1);
 }
 .nodebar-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   flex: none;
   font-size: 13px;
-  color: var(--orca-muted-foreground);
+  color: var(--orca-card-foreground);
   border: 1px solid var(--orca-border);
   border-radius: 999px;
-  padding: 5px 12px;
+  padding: 4px 10px;
   white-space: nowrap;
-  cursor: default;
+  cursor: pointer;
   margin-bottom: 12px;
+  background: transparent;
+}
+.nodebar-model:hover {
+  border-color: var(--orca-primary);
+}
+.nodebar-model .glyph {
+  color: var(--orca-primary);
+  font-weight: 700;
+  font-size: 14px;
+}
+.nodebar-model .chev {
+  color: var(--orca-muted-foreground);
+  font-size: 10px;
 }
 
 /* ---------- 抽屉「更多」折叠区 ---------- */
@@ -931,4 +947,67 @@ details.more[open] > summary::before {
   gap: 4px;
   margin-top: 4px;
   flex-wrap: wrap;
+}
+/* 会话框右上角：标题行放刷新/字号/全屏三个小按钮 */
+.chat-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.chat-head button {
+  margin-left: auto;
+}
+.chat-head button + button {
+  margin-left: 0;
+}
+/* 模型徽标：图标 + 名称 + 下箭头，悬停变绿（与 nodebar 一致） */
+.model-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--orca-card-foreground);
+  border: 1px solid var(--orca-border);
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: transparent;
+  cursor: pointer;
+}
+.model-pill:hover {
+  border-color: var(--orca-primary);
+}
+.model-pill .glyph {
+  color: var(--orca-primary);
+  font-weight: 700;
+}
+.model-pill .chev {
+  color: var(--orca-muted-foreground);
+  font-size: 9px;
+}
+/* 字号条 */
+.chat-font {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0;
+}
+.chat-font input[type='range'] {
+  flex: 1;
+}
+/* 会话框全屏：占屏至少 70% */
+.sect.chat.chat-big {
+  position: fixed;
+  inset: 5vh 8vw;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: var(--orca-background);
+  border: 1px solid var(--orca-border);
+  border-radius: 12px;
+  padding: 10px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 55%);
+}
+.sect.chat.chat-big .chat-stream {
+  flex: 1;
+  max-height: none;
 }

@@ -677,24 +677,32 @@ export function chatSection(node) {
   const sect = document.createElement('div')
   sect.className = 'sect chat'
   const head = document.createElement('h4')
+  head.className = 'chat-head'
   head.textContent = view.t('chatTab')
   const reload = document.createElement('button')
   reload.className = 'ghost small'
-  reload.style.marginLeft = '8px'
   reload.textContent = view.t('refresh')
   head.append(reload)
+  const fontBtn = document.createElement('button')
+  fontBtn.className = 'ghost small'
+  fontBtn.textContent = view.t('fontSize')
+  fontBtn.title = view.t('fontSizeHint')
+  head.append(fontBtn)
+  const fullBtn = document.createElement('button')
+  fullBtn.className = 'ghost small'
+  fullBtn.textContent = view.t('chatFullscreen')
+  fullBtn.title = view.t('chatFullscreenHint')
+  head.append(fullBtn)
 
   // 上下文/长度条：消息数与 token 数（宿主只给计数，不给额度，已确认的边界）。
   const usage = document.createElement('div')
   usage.className = 'chat-usage'
-  // 只读徽标：Agent / 思考强度运行中不可改，只能在 Orca 里新建时选。
+  // 模型徽标：可点，切换模型/思考强度（Bot=bot.set 下一轮生效；普通 Agent=按新模型重启）。
   const badges = document.createElement('div')
   badges.className = 'chat-badges'
-  badges.textContent = `${node.agent ?? view.t('none')}`
-  // 模型/思考强度可以改：Bot 用 bot.set（下一轮生效），其余用 agent.launch 的 --model/--effort。
   const modelBtn = document.createElement('button')
-  modelBtn.className = 'ghost small'
-  modelBtn.textContent = view.t('changeModel')
+  modelBtn.className = 'model-pill'
+  modelBtn.innerHTML = `<span class="glyph">T</span><span class="name">${esc(node.agent ?? view.t('none'))}</span><span class="chev">▾</span>`
   modelBtn.title = view.t('changeModelHint')
   modelBtn.addEventListener('click', () => void openModelPicker(node))
   badges.append(modelBtn)
@@ -765,7 +773,6 @@ export function chatSection(node) {
     usage.textContent = u
       ? view.t('chatUsage', u.messageCount, u.totalTokens)
       : view.t('chatUsageNone')
-    badges.title = view.t('chatReadonlyHint')
   }
 
   async function sendIt(now) {
@@ -826,9 +833,47 @@ export function chatSection(node) {
     } else if (answer?.reason) toast(String(answer.reason), true)
   })
 
+  fontBtn.addEventListener('click', () => void fontPicker(stream))
+  fullBtn.addEventListener('click', () => {
+    sect.classList.toggle('chat-big')
+    fullBtn.textContent = sect.classList.contains('chat-big') ? view.t('chatFullscreenExit') : view.t('chatFullscreen')
+  })
+
   sect.append(head, usage, badges, stream, input, row, file, pathBox)
   void load()
   return sect
+}
+
+/** Free font-size picker for one chat stream: −/＋ buttons plus a range, applied live. */
+function fontPicker(stream) {
+  const bar = document.createElement('div')
+  bar.className = 'chat-font'
+  const apply = (px) => {
+    stream.style.fontSize = `${px}px`
+  }
+  const minus = document.createElement('button')
+  minus.className = 'ghost small'
+  minus.textContent = 'A−'
+  const plus = document.createElement('button')
+  plus.className = 'ghost small'
+  plus.textContent = 'A＋'
+  const range = document.createElement('input')
+  range.type = 'range'
+  range.min = '10'
+  range.max = '24'
+  range.value = String(parseInt(getComputedStyle(stream).fontSize, 10) || 13)
+  range.setAttribute('aria-label', view.t('fontSize'))
+  minus.addEventListener('click', () => {
+    range.value = String(Math.max(10, Number(range.value) - 1))
+    apply(Number(range.value))
+  })
+  plus.addEventListener('click', () => {
+    range.value = String(Math.min(24, Number(range.value) + 1))
+    apply(Number(range.value))
+  })
+  range.addEventListener('input', () => apply(Number(range.value)))
+  bar.append(minus, range, plus)
+  stream.before(bar)
 }
 
 /** Pick a model/effort for a node: models come from `agent.models`, the write goes through

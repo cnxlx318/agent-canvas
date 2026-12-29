@@ -773,7 +773,7 @@ function syncNodeBar() {
   dot.style.background = `var(${meta.color})`
   dot.title = view.stateLabel(node.state)
   const model = $('nodebarModel')
-  model.textContent = node.agent ?? view.t('none')
+  model.querySelector('.name').textContent = node.agent ?? view.t('none')
   model.title = view.t('chatReadonlyHint')
   model.onclick = () => void openModelPicker(node)
   $('nodebarInput').dataset.node = node.id
