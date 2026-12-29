@@ -763,9 +763,10 @@ function syncNodeBar() {
   bar.hidden = false
   const nodeW = b.x - a.x
   // Bigger and wider than the node: the bar may cover other nodes (user asked for this).
-  const w = Math.min(Math.max(nodeW + 200, 520), 900)
+  const w = Math.min(Math.max(nodeW + 200, 560), 960)
+  const top = worldToScreen(p.x, p.y + s.h).y
   bar.style.left = `${Math.max(4, Math.min(window.innerWidth - w - 4, a.x + nodeW / 2 - w / 2))}px`
-  bar.style.top = `${b.y + 8}px`
+  bar.style.top = `${top + 8}px`
   bar.style.width = `${w}px`
   const dot = $('nodebarDot')
   const meta = STATES[node.state] ?? STATES.idle
@@ -791,8 +792,9 @@ function sendFromBar() {
 window.addEventListener('selection:changed', syncNodeBar)
 window.addEventListener('canvas:rendered', syncNodeBar)
 $('nodebarSend').addEventListener('click', sendFromBar)
+// Enter = 换行（用户要求）；Ctrl+Enter = 发送。
 $('nodebarInput').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !event.shiftKey) {
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
     event.preventDefault()
     sendFromBar()
   }

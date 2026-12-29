@@ -779,61 +779,67 @@ kbd {
   z-index: 30;
   display: flex;
   gap: 12px;
-  align-items: center;
-  min-height: 58px;
+  align-items: flex-end;
+  min-height: 128px;
   padding: 14px 18px;
   background: var(--orca-card);
   border: 1px solid var(--orca-border);
   border-radius: 20px;
   box-shadow: 0 8px 26px rgb(0 0 0 / 50%);
 }
-.nodebar input {
+.nodebar textarea {
   flex: 1;
   min-width: 0;
-  min-height: 30px;
+  min-height: 96px;
+  max-height: 220px;
+  resize: none;
   background: transparent;
   border: none;
   outline: none;
   color: var(--orca-card-foreground);
   font: inherit;
   font-size: 15px;
+  line-height: 1.5;
 }
 .nodebar-dot {
   width: 11px;
   height: 11px;
   border-radius: 50%;
   flex: none;
+  margin-bottom: 14px;
   background: var(--state-idle);
 }
 .nodebar-icon {
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
   border: 1px solid var(--orca-border);
   background: transparent;
   color: var(--orca-muted-foreground);
-  font-size: 18px;
+  font-size: 19px;
   line-height: 1;
   cursor: pointer;
   display: grid;
   place-items: center;
   flex: none;
+  margin-bottom: 4px;
 }
 .nodebar-icon:hover {
   color: var(--orca-card-foreground);
   border-color: var(--orca-primary);
 }
 .nodebar-send {
-  width: 40px;
-  height: 40px;
+  width: 46px;
+  height: 46px;
   border-radius: 50%;
   border: none;
   background: var(--orca-primary);
   color: #fff;
-  font-size: 19px;
+  font-size: 21px;
   line-height: 1;
   cursor: pointer;
   flex: none;
+  margin-bottom: 2px;
 }
 .nodebar-send:hover {
   filter: brightness(1.1);
@@ -847,6 +853,7 @@ kbd {
   padding: 5px 12px;
   white-space: nowrap;
   cursor: default;
+  margin-bottom: 12px;
 }
 
 /* ---------- 抽屉「更多」折叠区 ---------- */
