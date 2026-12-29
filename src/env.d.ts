@@ -37,6 +37,17 @@ declare module 'node:url' {
   export function fileURLToPath(url: string): string
 }
 
+declare module 'node:sqlite' {
+  export class DatabaseSync {
+    constructor(path: string, options?: { readOnly?: boolean })
+    prepare(sql: string): {
+      all(...params: unknown[]): Record<string, unknown>[]
+      get(...params: unknown[]): Record<string, unknown> | undefined
+    }
+    close(): void
+  }
+}
+
 declare module 'node:fs/promises' {
   export function readFile(path: string, encoding: 'utf8'): Promise<string>
   export function readFile(path: string): Promise<{ toString(encoding: 'base64'): string }>

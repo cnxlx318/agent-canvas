@@ -1069,12 +1069,22 @@ export async function openModelPicker(node) {
       opt.textContent = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id
       selModel.append(opt)
     }
-    // Preselect the model Orca marks default (isDefault), so the picker reflects reality.
-    const def = currentModels.find((m) => m.isDefault)
+    // Preselect what is actually saved for this node (fetched once on open), else Orca's default.
+    const saved = currentModels.find((m) => m.id === savedModel)
+    const def = saved ?? currentModels.find((m) => m.isDefault)
     if (def) selModel.value = def.id
     fillEfforts()
   }
+  // Fetch the saved model/effort once, before the first fill, so reopening the picker shows
+  // what was last saved instead of guessing the default.
+  const savedPick = await ask('agent.current', { nodeId: node.id })
+  const savedModel = savedPick?.ok ? savedPick.model : undefined
+  const savedEffort = savedPick?.ok ? savedPick.effort : undefined
   await fillModels()
+  if (savedEffort) {
+    const idx = effortStops.findIndex((e) => e.value === savedEffort)
+    if (idx >= 0) { effortIndex = idx; applyEffort() }
+  }
   selAgent.addEventListener('change', () => void fillModels())
   selModel.addEventListener('change', fillEfforts)
   card.querySelector('#fOk').addEventListener('click', async () => {

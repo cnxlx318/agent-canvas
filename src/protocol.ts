@@ -139,10 +139,12 @@ declare module 'orca' {
     /** Tick a pending create card's execution steps (doc P1-9 checklist). */
     'offer.steps': { input: { key: string; done: number[] }; output: { ok: boolean } }
     /** Models a provider offers for an agent, for the panel's model picker. */
-    'agent.models': { input: { agent?: string }; output: { ok: boolean; models?: { id: string; label?: string; description?: string; efforts?: { value: string; label: string }[]; effortsKnown?: boolean; defaultEffort?: string }[]; reason?: string } }
+    'agent.models': { input: { agent?: string }; output: { ok: boolean; models?: { id: string; label?: string; description?: string; isDefault?: boolean; efforts?: { value: string; label: string }[]; effortsKnown?: boolean; defaultEffort?: string }[]; reason?: string } }
     /** Same as agent.models, but an agent without a model dimension answers { ok, models: [] }
      *  instead of an error, so the picker keeps showing the agent. */
-    'agent.models.soft': { input: { agent?: string }; output: { ok: boolean; models?: { id: string; label?: string; description?: string; efforts?: { value: string; label: string }[]; effortsKnown?: boolean; defaultEffort?: string }[]; reason?: string } }
+    'agent.models.soft': { input: { agent?: string }; output: { ok: boolean; models?: { id: string; label?: string; description?: string; isDefault?: boolean; efforts?: { value: string; label: string }[]; effortsKnown?: boolean; defaultEffort?: string }[]; reason?: string } }
+    /** The model / effort actually saved for a bot (live read of its session record). */
+    'agent.current': { input: { nodeId: string }; output: { ok: boolean; model?: string; effort?: string; reason?: string } }
     /** Agents installed on this machine (live read; the picker offers exactly these). */
     'agent.installed': { input: Record<string, never>; output: { ok: boolean; agents: string[]; reason?: string } }
     /** Change the model / effort: Bot uses `bot set` (future chats + automations, chats switch

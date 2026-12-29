@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { orcaCli, type CliResult } from './cli.ts'
 import { buildScene, createsCycle, type AutomationRow, type BotRow, type GateRow, type HostRow, type PsWorktree } from './scene.ts'
@@ -1454,6 +1455,35 @@ function k(base: string): string {
   orca.panels.handle('agent.installed', async () => {
     const agents = await testHooks.deps.agentsInstalled()
     return { ok: true, agents }
+  })
+
+  // The model / effort actually saved for a bot: Orca stages the pick on the bot's session
+  // record (agent_session_records.stagedTargetSelection.options) until the next chat turn.
+  // bot list / bot.json only carry the agent, so read the session record directly.
+  orca.panels.handle('agent.current', async ({ nodeId }) => {
+    if (!lastSnapshot) await refresh(false)
+    const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
+    if (!node?.bot) return { ok: true }
+    const home = process.env.USERPROFILE ?? process.env.HOME ?? ''
+    const dbPath = `${home}\\AppData\\Roaming\\orca\\agent-session-domain.db`
+    try {
+      const db = new DatabaseSync(dbPath, { readOnly: true })
+      try {
+        const rows = db.prepare('select record_json from agent_session_records').all()
+        for (const row of rows) {
+          const rec = JSON.parse(String(row.record_json)) as { conversationName?: string; stagedTargetSelection?: { options?: { model?: string; effort?: string } } }
+          if (rec.conversationName !== node.bot) continue
+          const opts = rec.stagedTargetSelection?.options
+          if (!opts) continue
+          return { ok: true, ...(opts.model ? { model: opts.model } : {}), ...(opts.effort ? { effort: opts.effort } : {}) }
+        }
+      } finally {
+        db.close()
+      }
+    } catch {
+      /* best-effort: the picker falls back to the agent's default model */
+    }
+    return { ok: true }
   })
 
   orca.panels.handle('agent.modelSet', async ({ nodeId, model, effort, agent }) => {
