@@ -650,7 +650,7 @@ button:disabled {
   color: var(--orca-popover-foreground);
   border: 1px solid var(--orca-border);
   border-radius: var(--orca-radius, 6px);
-  padding: 16px 24px 16px 16px;
+  padding: 16px 28px 16px 16px;
   scrollbar-width: thin;
   scrollbar-color: var(--orca-muted-foreground) transparent;
 }
@@ -663,6 +663,7 @@ button:disabled {
 .modal-card::-webkit-scrollbar-thumb {
   background: var(--orca-muted-foreground);
   border-radius: 4px;
+  margin-right: 8px;
 }
 .modal-card::-webkit-scrollbar-thumb:hover {
   background: var(--orca-card-foreground);
