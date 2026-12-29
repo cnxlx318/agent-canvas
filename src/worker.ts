@@ -1459,11 +1459,12 @@ function k(base: string): string {
 
   // The model / effort actually saved for a bot: Orca stages the pick on the bot's session
   // record (agent_session_records.stagedTargetSelection.options) until the next chat turn.
-  // bot list / bot.json only carry the agent, so read the session record directly.
+  // bot list / bot.json only carry the agent, so read the session record directly. The record
+  // is keyed by workspaceId (location.workspaceId), which equals the node's worktreeId.
   orca.panels.handle('agent.current', async ({ nodeId }) => {
     if (!lastSnapshot) await refresh(false)
     const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
-    if (!node?.bot) return { ok: true }
+    if (!node?.bot || !node.worktreeId) return { ok: true }
     const home = process.env.USERPROFILE ?? process.env.HOME ?? ''
     const dbPath = `${home}\\AppData\\Roaming\\orca\\agent-session-domain.db`
     try {
@@ -1471,8 +1472,8 @@ function k(base: string): string {
       try {
         const rows = db.prepare('select record_json from agent_session_records').all()
         for (const row of rows) {
-          const rec = JSON.parse(String(row.record_json)) as { conversationName?: string; stagedTargetSelection?: { options?: { model?: string; effort?: string } } }
-          if (rec.conversationName !== node.bot) continue
+          const rec = JSON.parse(String(row.record_json)) as { location?: { workspaceId?: string }; stagedTargetSelection?: { options?: { model?: string; effort?: string } } }
+          if (rec.location?.workspaceId !== node.worktreeId) continue
           const opts = rec.stagedTargetSelection?.options
           if (!opts) continue
           return { ok: true, ...(opts.model ? { model: opts.model } : {}), ...(opts.effort ? { effort: opts.effort } : {}) }
