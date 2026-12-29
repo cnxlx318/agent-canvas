@@ -931,20 +931,20 @@ export async function openModelPicker(node) {
   const selAgent = card.querySelector('#selAgent')
   const selModel = card.querySelector('#selModel')
   const selEffort = card.querySelector('#selEffort')
-  // 每个选项带官方图标（SVG 或 PNG data URI），选中行也显示。必须在调用前定义（const 不提升）。
-  const setOptionIcon = (opt, uri) => {
-    if (!uri) return
-    const wrap = document.createElement('span')
-    wrap.className = 'opt-icon'
-    if (uri.startsWith('<svg')) wrap.innerHTML = uri
-    else {
-      const img = document.createElement('img')
-      img.src = uri
-      img.alt = ''
-      wrap.append(img)
+  // 原生 <select> 的 <option> 不支持内嵌 SVG/img（浏览器渲染纯文本），
+  // 所以图标放在下拉旁边的 .agent-pick 徽标里，随选中值联动。
+  const agentPick = document.createElement('div')
+  agentPick.className = 'agent-pick'
+  const setAgentPick = async (agent) => {
+    const uri = await iconUri(agent)
+    if (!uri) {
+      agentPick.innerHTML = ''
+      return
     }
-    opt.appendChild(wrap)
+    agentPick.innerHTML = uri.startsWith('<svg') ? uri : `<img src="${uri}" alt="">`
   }
+  void setAgentPick(selAgent.value)
+  selAgent.addEventListener('change', () => void setAgentPick(selAgent.value))
   // Only agents that are actually installed can be picked — same rule Orca's own picker uses.
   const installed = await ask('agent.installed', {})
   const agents = installed?.ok && installed.agents.length > 0 ? installed.agents : ['omp']
@@ -952,10 +952,10 @@ export async function openModelPicker(node) {
     const opt = document.createElement('option')
     opt.value = a
     opt.textContent = a
-    setOptionIcon(opt, await iconUri(a))
     selAgent.append(opt)
   }
   selAgent.value = agents.includes(node.agent) ? node.agent : agents[0]
+  selAgent.after(agentPick)
   let currentModels = []
   const fillEfforts = () => {
     selEffort.innerHTML = `<option value="">${esc(view.t('effortDefault'))}</option>`
@@ -975,7 +975,6 @@ export async function openModelPicker(node) {
       const opt = document.createElement('option')
       opt.value = m.id
       opt.textContent = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id
-      setOptionIcon(opt, await iconUri(selAgent.value))
       selModel.append(opt)
     }
     fillEfforts()
