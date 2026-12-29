@@ -907,7 +907,7 @@ export async function openModelPicker(node) {
     <label>${esc(view.t('fModel'))}</label>
     <select id="selModel"><option value="">${esc(view.t('modelDefault'))}</option></select>
     <label>${esc(view.t('fEffort'))}</label>
-    <input id="selEffort" placeholder="medium" />
+    <select id="selEffort"><option value="">${esc(view.t('effortDefault'))}</option></select>
     <div class="modal-actions">
       <button class="ghost" id="fCancel">${esc(view.t('cancel'))}</button>
       <button class="primary" id="fOk">${esc(view.t('save'))}</button>
@@ -922,6 +922,7 @@ export async function openModelPicker(node) {
   }
   const selAgent = card.querySelector('#selAgent')
   const selModel = card.querySelector('#selModel')
+  const selEffort = card.querySelector('#selEffort')
   // Only agents that are actually installed can be picked — same rule Orca's own picker uses.
   const installed = await ask('agent.installed', {})
   const agents = installed?.ok && installed.agents.length > 0 ? installed.agents : ['omp']
@@ -932,23 +933,35 @@ export async function openModelPicker(node) {
     selAgent.append(opt)
   }
   selAgent.value = agents.includes(node.agent) ? node.agent : agents[0]
+  let currentModels = []
+  const fillEfforts = () => {
+    selEffort.innerHTML = `<option value="">${esc(view.t('effortDefault'))}</option>`
+    const hit = currentModels.find((m) => m.id === selModel.value)
+    for (const e of hit?.efforts ?? []) {
+      const opt = document.createElement('option')
+      opt.value = e.value
+      opt.textContent = e.label
+      selEffort.append(opt)
+    }
+  }
   const fillModels = async () => {
     selModel.innerHTML = `<option value="">${esc(view.t('modelDefault'))}</option>`
     const models = await ask('agent.models', { agent: selAgent.value })
-    if (models?.ok) {
-      for (const m of models.models ?? []) {
-        const opt = document.createElement('option')
-        opt.value = m.id
-        opt.textContent = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id
-        selModel.append(opt)
-      }
+    currentModels = models?.ok ? models.models ?? [] : []
+    for (const m of currentModels) {
+      const opt = document.createElement('option')
+      opt.value = m.id
+      opt.textContent = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id
+      selModel.append(opt)
     }
+    fillEfforts()
   }
   await fillModels()
   selAgent.addEventListener('change', () => void fillModels())
+  selModel.addEventListener('change', fillEfforts)
   card.querySelector('#fOk').addEventListener('click', async () => {
     const model = selModel.value || undefined
-    const effort = card.querySelector('#selEffort').value.trim() || undefined
+    const effort = selEffort.value || undefined
     const answer = await ask('agent.modelSet', { nodeId: node.id, model, effort, agent: selAgent.value })
     if (answer?.ok) {
       close()

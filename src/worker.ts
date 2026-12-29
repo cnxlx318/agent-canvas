@@ -1400,10 +1400,21 @@ function k(base: string): string {
   orca.panels.handle('agent.models', async ({ agent }) => {
     const args = ['agent', 'models']
     if (agent) args.push('--agent', agent)
-    const r = await orcaCli<{ models?: { id: string; label?: string; description?: string }[] }>(args, 30_000)
+    const r = await orcaCli<{ models?: { id: string; label?: string; description?: string; efforts?: { value: string; label: string }[]; effortsKnown?: boolean; defaultEffort?: string }[] }>(args, 30_000)
     if (!r.ok) return { ok: false, reason: r.message }
-    // Keep what the host gives (label/description) so the picker shows real names, not raw ids.
-    return { ok: true, models: (r.result.models ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description })) }
+    // Keep what the host gives (label/efforts) so the picker shows real names and the exact
+    // reasoning levels this model supports — no invented levels.
+    return {
+      ok: true,
+      models: (r.result.models ?? []).map((m) => ({
+        id: m.id,
+        label: m.label,
+        description: m.description,
+        efforts: m.efforts ?? [],
+        effortsKnown: m.effortsKnown ?? true,
+        defaultEffort: m.defaultEffort,
+      })),
+    }
   })
 
   // The agents actually installed on this machine, so the picker only offers what can run
