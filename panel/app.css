@@ -71,6 +71,11 @@ button.small {
   padding: 2px 8px;
   font-size: 12px;
 }
+button.tiny {
+  padding: 1px 5px;
+  font-size: 10px;
+  border-radius: 5px;
+}
 button.danger {
   background: var(--orca-destructive);
   color: var(--orca-destructive-foreground);
@@ -810,13 +815,13 @@ kbd {
   background: var(--state-idle);
 }
 .nodebar-icon {
-  width: 40px;
-  height: 40px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   border: 1px solid var(--orca-border);
   background: transparent;
   color: var(--orca-muted-foreground);
-  font-size: 19px;
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
   display: grid;
@@ -829,13 +834,13 @@ kbd {
   border-color: var(--orca-primary);
 }
 .nodebar-send {
-  width: 46px;
-  height: 46px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   border: none;
   background: var(--orca-primary);
   color: #fff;
-  font-size: 21px;
+  font-size: 16px;
   line-height: 1;
   cursor: pointer;
   flex: none;
@@ -847,25 +852,32 @@ kbd {
 .nodebar-model {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex: none;
-  font-size: 13px;
+  font-size: 12px;
   color: var(--orca-card-foreground);
   border: 1px solid var(--orca-border);
   border-radius: 999px;
-  padding: 4px 10px;
+  padding: 3px 8px;
   white-space: nowrap;
   cursor: pointer;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
   background: transparent;
 }
 .nodebar-model:hover {
   border-color: var(--orca-primary);
 }
 .nodebar-model .glyph {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
   color: var(--orca-primary);
   font-weight: 700;
-  font-size: 14px;
+}
+.nodebar-model .glyph svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 .nodebar-model .chev {
   color: var(--orca-muted-foreground);
@@ -964,12 +976,12 @@ details.more[open] > summary::before {
 .model-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11px;
+  gap: 3px;
+  font-size: 10.5px;
   color: var(--orca-card-foreground);
   border: 1px solid var(--orca-border);
   border-radius: 999px;
-  padding: 2px 8px;
+  padding: 1px 6px;
   background: transparent;
   cursor: pointer;
 }
@@ -977,8 +989,16 @@ details.more[open] > summary::before {
   border-color: var(--orca-primary);
 }
 .model-pill .glyph {
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
   color: var(--orca-primary);
   font-weight: 700;
+}
+.model-pill .glyph svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 .model-pill .chev {
   color: var(--orca-muted-foreground);

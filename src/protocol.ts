@@ -137,7 +137,7 @@ declare module 'orca' {
     /** Tick a pending create card's execution steps (doc P1-9 checklist). */
     'offer.steps': { input: { key: string; done: number[] }; output: { ok: boolean } }
     /** Models a provider offers for an agent, for the panel's model picker. */
-    'agent.models': { input: { agent?: string }; output: { ok: boolean; models?: { id: string }[]; reason?: string } }
+    'agent.models': { input: { agent?: string }; output: { ok: boolean; models?: { id: string; label?: string; description?: string }[]; reason?: string } }
     /** Change the model / effort: Bot uses `bot set` (future chats + automations, chats switch
      *  on their next turn); a plain agent is relaunched with the new model. */
     'agent.modelSet': { input: { nodeId: string; model?: string; effort?: string }; output: { ok: boolean; reason?: string } }

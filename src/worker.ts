@@ -3,6 +3,9 @@
 // The panel asks through orca.panels.handle; events push a rebuilt scene with canvas.changed.
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
+// node:fs's readdir is not in the worker type shim, so reach it through the default export.
+import fsPromises from 'node:fs/promises'
+const readdirPromises = (fsPromises as { readdir?: (path: string) => Promise<string[]> }).readdir
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -254,6 +257,63 @@ function zhDetail(node: {
   if (node.nextWakeAt) parts.push(`下次唤醒 ${new Date(node.nextWakeAt).toLocaleString('zh-CN')}`)
   if (node.taskTitle) parts.push(`任务：${node.taskTitle}`)
   return parts.join(' · ')
+}
+
+/** Locate Orca's renderer AgentIcon chunk: unpacked files sit beside app.asar, so read those
+ *  directly (asar offsets are meaningless for unpacked entries). */
+async function readOrcaIconChunk(): Promise<string | null> {
+  const localAppData = process.env.LOCALAPPDATA
+  if (!localAppData || process.platform !== 'win32') return null
+  const dir = `${localAppData}\\Programs\\orca\\resources\\app.asar.unpacked\\out\\renderer\\assets`
+  try {
+    const names = (await readdirPromises?.(dir)) ?? []
+    const name = names.find((n: string) => /^AgentIcon-.*\.js$/.test(n))
+    if (name) return await readFile(`${dir}\\${name}`, 'utf8')
+  } catch {
+    /* missing: fall through */
+  }
+  return null
+}
+
+/** Extract the official agent icon SVG paths from Orca's renderer chunk. Returns agent→svg markup.
+ *  Used as the sync source when Orca updates; failures fall back to the bundled snapshot. */
+async function syncOrcaIcons(): Promise<Record<string, string> | null> {
+  const chunk = await readOrcaIconChunk().catch(() => null)
+  if (!chunk) return null
+  const paths = new Map<string, string>()
+  const re = /function ([A-Za-z_$]+)\(e\)\{/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(chunk)) !== null) {
+    const seg = chunk.slice(m.index, m.index + 2600)
+    const d = /d:`([^`]+)`/.exec(seg)?.[1]
+    const vb = /viewBox:`([^`]+)`/.exec(seg)?.[1]
+    if (d && vb) paths.set(m[1], d)
+  }
+  const branch = (name: string): string | undefined => {
+    const re2 = new RegExp(`n===\`${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`[^{]*\\{let e;return [^{}]*?jsx\\(([A-Za-z_$]+),`)
+    const hit = re2.exec(chunk)
+    return hit ? paths.get(hit[1]) : undefined
+  }
+  const out: Record<string, string> = {}
+  const claude = branch('claude')
+  if (claude) out.claude = `<svg viewBox="0 0 24 24" fill="#D97757" aria-hidden="true"><path d="${claude}"/></svg>`
+  const codex = branch('codex')
+  if (codex) out.codex = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${codex}"/></svg>`
+  const omp = paths.get('m')
+  if (omp) out.omp = `<svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="ompIconGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="oklch(0.7 0.24 340)"/><stop offset=".5" stop-color="oklch(0.62 0.21 295)"/><stop offset="1" stop-color="oklch(0.81 0.14 200)"/></linearGradient></defs><path fill="url(#ompIconGrad)" d="${omp}"/></svg>`
+  return Object.keys(out).length > 0 ? out : null
+}
+
+/** Keep the panel's icon store synced with the installed Orca: when the renderer chunk changes
+ *  (Orca update), re-read the official icon paths and overwrite storage. Failure keeps the last. */
+async function syncIconsToStorage(): Promise<void> {
+  try {
+    const icons = await syncOrcaIcons()
+    if (!icons) return
+    await workerApi?.storage.set('modelIcons', icons)
+  } catch {
+    /* icon sync is best-effort: the bundled snapshot stays usable */
+  }
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -1260,9 +1320,10 @@ function k(base: string): string {
   orca.panels.handle('agent.models', async ({ agent }) => {
     const args = ['agent', 'models']
     if (agent) args.push('--agent', agent)
-    const r = await orcaCli<{ models?: { id: string }[] }>(args, 30_000)
+    const r = await orcaCli<{ models?: { id: string; label?: string; description?: string }[] }>(args, 30_000)
     if (!r.ok) return { ok: false, reason: r.message }
-    return { ok: true, models: r.result.models ?? [] }
+    // Keep what the host gives (label/description) so the picker shows real names, not raw ids.
+    return { ok: true, models: (r.result.models ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description })) }
   })
 
   orca.panels.handle('agent.modelSet', async ({ nodeId, model, effort }) => {
@@ -1495,6 +1556,9 @@ function k(base: string): string {
   })
 
   workerApi = orca
+
+  // Keep the panel's icon store synced with the installed Orca (Orca update → new paths).
+  void syncIconsToStorage().catch(() => undefined)
 
   // First paint: warm the snapshot so the panel's first request answers fast.
   void refresh(false).catch((error) => orca.log(`first refresh failed: ${errorMessage(error)}`))

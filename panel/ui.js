@@ -4,6 +4,7 @@
 'use strict'
 import { ask, board, cam, live, sel, STATES, toast, ui, view, pushHistory, persistEdits, nodeSize } from './state.js'
 import { draw, flyTo, toggleExpand } from './render.js'
+import { iconFor } from './model-icons.js'
 
 const $ = (id) => document.getElementById(id)
 
@@ -680,16 +681,17 @@ export function chatSection(node) {
   head.className = 'chat-head'
   head.textContent = view.t('chatTab')
   const reload = document.createElement('button')
-  reload.className = 'ghost small'
+  reload.className = 'ghost tiny'
   reload.textContent = view.t('refresh')
+  reload.title = view.t('refresh')
   head.append(reload)
   const fontBtn = document.createElement('button')
-  fontBtn.className = 'ghost small'
+  fontBtn.className = 'ghost tiny'
   fontBtn.textContent = view.t('fontSize')
   fontBtn.title = view.t('fontSizeHint')
   head.append(fontBtn)
   const fullBtn = document.createElement('button')
-  fullBtn.className = 'ghost small'
+  fullBtn.className = 'ghost tiny'
   fullBtn.textContent = view.t('chatFullscreen')
   fullBtn.title = view.t('chatFullscreenHint')
   head.append(fullBtn)
@@ -702,10 +704,14 @@ export function chatSection(node) {
   badges.className = 'chat-badges'
   const modelBtn = document.createElement('button')
   modelBtn.className = 'model-pill'
-  modelBtn.innerHTML = `<span class="glyph">T</span><span class="name">${esc(node.agent ?? view.t('none'))}</span><span class="chev">▾</span>`
+  modelBtn.innerHTML = `<span class="glyph"></span><span class="name">${esc(node.agent ?? view.t('none'))}</span><span class="chev">▾</span>`
   modelBtn.title = view.t('changeModelHint')
   modelBtn.addEventListener('click', () => void openModelPicker(node))
   badges.append(modelBtn)
+  void iconFor(node.agent).then((svg) => {
+    const g = modelBtn.querySelector('.glyph')
+    if (g && svg) g.innerHTML = svg
+  })
 
   const stream = document.createElement('div')
   stream.className = 'chat-stream'
@@ -852,10 +858,10 @@ function fontPicker(stream) {
     stream.style.fontSize = `${px}px`
   }
   const minus = document.createElement('button')
-  minus.className = 'ghost small'
+  minus.className = 'ghost tiny'
   minus.textContent = 'A−'
   const plus = document.createElement('button')
-  plus.className = 'ghost small'
+  plus.className = 'ghost tiny'
   plus.textContent = 'A＋'
   const range = document.createElement('input')
   range.type = 'range'
@@ -907,7 +913,7 @@ export async function openModelPicker(node) {
     for (const m of models.models ?? []) {
       const opt = document.createElement('option')
       opt.value = m.id
-      opt.textContent = m.id
+      opt.textContent = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id
       sel2.append(opt)
     }
   }
