@@ -126,8 +126,8 @@ guest 执行 `document.exitFullscreen()`——这是有意设计，插件帧拿�
 
 | 方式 | 怎么打开 | 宽度 |
 | --- | --- | --- |
-| **整页画布**（推荐） | 面板工具栏的「⬡↗ 整页」按钮，或 `Ctrl+Alt+F`，或窗口左下角状态栏的「⬡↗」按钮，或命令面板「无限画布：在编辑区打开整页画布」；也可以双击任意 `.agentcanvas` 文件 | 主编辑区全宽 |
-| 右侧栏面板 | 导航栏「插件」页唤出的插件面板 | 侧栏宽度 |
+| **整页画布**（默认，自动） | 打开右侧栏的插件面板即自动转为整页标签（无需手动点按钮）；也可用 `Ctrl+Alt+F`、状态栏「⬡↗」、命令面板「无限画布：在编辑区打开整页画布」，或双击 `.agentcanvas` 文件 | 主编辑区全宽 |
+| 右侧栏面板 | 导航栏「插件」页唤出的插件面板（首次打开会自动跳整页，见上） | 侧栏宽度 |
 
 一键那三个入口都走同一条官方链路：worker 在当前工作区根写一个 `canvas.agentcanvas`（已存在就不重写），
 再调宿主 `editor.open` 把它开成编辑器标签——`.agentcanvas` 被本插件的 custom editor 认领，所以
@@ -139,6 +139,7 @@ guest 执行 `document.exitFullscreen()`——这是有意设计，插件帧拿�
 同一张画布**，文件可以随项目仓库提交、多人共用同一个入口。
 
 导航栏那个一键按钮仍然需要 `canvas-installer`：`contributes` 是 `.strict()` schema，可声明项只有
+（Orca 官方文档 `plugin-manifest.md` 确认；官方 PR #75151 的 `orca-pages.json` 方案尚未合并）
 `panels / commands / keybindings / statusBarItems / settings / events / hooks / customEditors /
 fonts / newFiles / vmRecipes / mcpServers / themes…`，**没有导航栏目的地**；导航栏本身是 Orca
 渲染包内的封闭枚举（`workspaces/activity/tasks/automations/artifacts/skills/plugins/mobile/

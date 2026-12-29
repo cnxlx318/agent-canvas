@@ -420,6 +420,25 @@ test('user templates save and delete; builtin ones refuse deletion', async () =>
 })
 
 // ---------- full-page canvas entry ----------
+test('the first sidebar-panel request auto-opens the full-page board; later ones do not', async () => {
+  fixture()
+  const dir = mkdtempSync(join(tmpdir(), 'canvas-auto-'))
+  try {
+    const worker = await mountWorker(main, {
+      host: mockHost({ results: { ...workspacesAt(dir), 'editor.open': { opened: true } } }),
+    })
+    // First request from a sidebar mount triggers the auto-open.
+    await worker.request('canvas.state')
+    assert.equal(worker.host.callsOf('editor.open').length, 1, 'sidebar panel auto-opens the full page')
+    // Second request does not re-open: one auto-open per worker session.
+    await worker.request('canvas.state')
+    assert.equal(worker.host.callsOf('editor.open').length, 1, 'no repeat open')
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('the full-page entry writes the board file into the workspace and opens it', async () => {
   fixture()
   const dir = mkdtempSync(join(tmpdir(), 'canvas-board-'))

@@ -251,6 +251,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   let inFlight: Promise<CanvasStatePayload> | null = null
   let dirtyTimer: number | undefined
   let refreshCount = 0
+  /** Set once the sidebar panel auto-opened the full-page board this worker session. */
+  let autoOpened = false
 
   const store = {
     layout: {} as LayoutMap,
@@ -567,7 +569,18 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   // ---- panel request handlers ----
-  orca.panels.handle('canvas.state', async () => refresh(false))
+  // The sidebar panel auto-opens the full-page board on its very first state request, so the
+  // person never clicks 整页 by hand（"侧栏模式不用了"）. Editor-tab mounts (surface 'editor')
+  // are already full-page and skip it; a module flag keeps it to once per worker session, so
+  // closing the tab mid-session is never fought.
+  orca.panels.handle('canvas.state', async (_input, context) => {
+    if (context.panel.surface !== 'editor' && !autoOpened) {
+      autoOpened = true
+      const opened = await openBoardFile().catch(() => null)
+      if (!opened?.ok) orca.log(`auto full-page open skipped: ${opened?.reason ?? 'no workspace'}`)
+    }
+    return refresh(false)
+  })
 
   orca.panels.handle('canvas.layout', async ({ layout, members }) => {
     await ensureLoaded()
