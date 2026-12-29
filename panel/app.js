@@ -813,6 +813,10 @@ $('nodebarInput').addEventListener('keydown', (event) => {
     sendFromBar()
   }
 })
+$('nodebarOpen').addEventListener('click', () => {
+  const nodeId = $('nodebarInput').dataset.node
+  if (nodeId) openDrawer(nodeId)
+})
 $('nodebarFull').addEventListener('click', () => {
   const bar = $('nodebar')
   bar.classList.toggle('nodebar-big')
