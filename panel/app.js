@@ -3,7 +3,7 @@
 'use strict'
 import { ask, board, cam, live, nodeSize, persistEdits, persistView, pushHistory, redo, sel, STATES, ui, undo, view, toast, clearCssCache } from './state.js'
 import { centerOn, computeBounds, draw, fitView, nodePosOf, resize, worldToScreen } from './render.js'
-import { applyI18n, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, promptEdgeLabel, readAsBase64, renderGroups, renderInbox, renderTemplates } from './ui.js'
+import { applyI18n, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, openModelPicker, promptEdgeLabel, readAsBase64, renderGroups, renderInbox, renderTemplates } from './ui.js'
 
 const $ = (id) => document.getElementById(id)
 const app = $('app')
@@ -775,6 +775,7 @@ function syncNodeBar() {
   const model = $('nodebarModel')
   model.textContent = node.agent ?? view.t('none')
   model.title = view.t('chatReadonlyHint')
+  model.onclick = () => void openModelPicker(node)
   $('nodebarInput').dataset.node = node.id
 }
 $('nodebarMic').addEventListener('click', () => toast(view.t('micUnavailable'), true))

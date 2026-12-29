@@ -1256,6 +1256,38 @@ function k(base: string): string {
     return { ok: true }
   })
 
+  // ---- model / effort (Orca exposes these; the panel asks for them) ----
+  orca.panels.handle('agent.models', async ({ agent }) => {
+    const args = ['agent', 'models']
+    if (agent) args.push('--agent', agent)
+    const r = await orcaCli<{ models?: { id: string }[] }>(args, 30_000)
+    if (!r.ok) return { ok: false, reason: r.message }
+    return { ok: true, models: r.result.models ?? [] }
+  })
+
+  orca.panels.handle('agent.modelSet', async ({ nodeId, model, effort }) => {
+    if (!lastSnapshot) await refresh(false)
+    const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
+    if (!node) return { ok: false, reason: '节点不存在' }
+    if (node.bot) {
+      const args = ['bot', 'set', '--bot', node.bot]
+      if (model) args.push('--model', model)
+      if (effort) args.push('--effort', effort)
+      const r = await orcaCli(args, 30_000)
+      if (!r.ok) return { ok: false, reason: r.message }
+      await audit('bot.set', `${node.bot} → ${model ?? '默认模型'}${effort ? `/${effort}` : ''}`)
+      return { ok: true }
+    }
+    if (!node.worktreeId) return { ok: false, reason: '该节点还没有工作区，无法切换模型' }
+    const args = ['agent', 'launch', '--agent', node.agent ?? 'omp', '--worktree', node.worktreeId]
+    if (model) args.push('--model', model)
+    if (effort) args.push('--effort', effort)
+    const r = await orcaCli(args, 60_000)
+    if (!r.ok) return { ok: false, reason: r.message }
+    await audit('agent.relaunch', `${node.name} → ${model ?? '默认模型'}${effort ? `/${effort}` : ''}`)
+    return { ok: true }
+  })
+
   // Import a flow file (from 导出流程): stored as a reusable flow template, no nodes created yet.
   orca.panels.handle('flow.import', async ({ name, members, edges }) => {
     await ensureLoaded()

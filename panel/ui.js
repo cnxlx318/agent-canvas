@@ -691,6 +691,13 @@ export function chatSection(node) {
   const badges = document.createElement('div')
   badges.className = 'chat-badges'
   badges.textContent = `${node.agent ?? view.t('none')}`
+  // 模型/思考强度可以改：Bot 用 bot.set（下一轮生效），其余用 agent.launch 的 --model/--effort。
+  const modelBtn = document.createElement('button')
+  modelBtn.className = 'ghost small'
+  modelBtn.textContent = view.t('changeModel')
+  modelBtn.title = view.t('changeModelHint')
+  modelBtn.addEventListener('click', () => void openModelPicker(node))
+  badges.append(modelBtn)
 
   const stream = document.createElement('div')
   stream.className = 'chat-stream'
@@ -822,6 +829,52 @@ export function chatSection(node) {
   sect.append(head, usage, badges, stream, input, row, file, pathBox)
   void load()
   return sect
+}
+
+/** Pick a model/effort for a node: models come from `agent.models`, the write goes through
+ *  `agent.modelSet` (Bot: bot.set for future chats; plain agent: relaunch with --model). */
+export async function openModelPicker(node) {
+  const modal = $('modal')
+  const card = $('modalCard')
+  modal.hidden = false
+  card.innerHTML = `
+    <h3>${esc(node.name)} · ${esc(view.t('changeModel'))}</h3>
+    <p style="color:var(--orca-muted-foreground);font-size:12px">${esc(view.t('changeModelHint'))}</p>
+    <label>${esc(view.t('fModel'))}</label>
+    <select id="selModel"><option value="">${esc(view.t('modelDefault'))}</option></select>
+    <label>${esc(view.t('fEffort'))}</label>
+    <input id="selEffort" placeholder="medium" />
+    <div class="modal-actions">
+      <button class="ghost" id="fCancel">${esc(view.t('cancel'))}</button>
+      <button class="primary" id="fOk">${esc(view.t('save'))}</button>
+    </div>`
+  const close = () => {
+    modal.hidden = true
+    modal.onclick = null
+  }
+  card.querySelector('#fCancel').addEventListener('click', close)
+  modal.onclick = (e) => {
+    if (e.target === modal) close()
+  }
+  const sel2 = card.querySelector('#selModel')
+  const models = await ask('agent.models', { agent: node.agent || undefined })
+  if (models?.ok) {
+    for (const m of models.models ?? []) {
+      const opt = document.createElement('option')
+      opt.value = m.id
+      opt.textContent = m.id
+      sel2.append(opt)
+    }
+  }
+  card.querySelector('#fOk').addEventListener('click', async () => {
+    const model = sel2.value || undefined
+    const effort = card.querySelector('#selEffort').value.trim() || undefined
+    const answer = await ask('agent.modelSet', { nodeId: node.id, model, effort })
+    if (answer?.ok) {
+      close()
+      toast(view.t('modelChanged'))
+    } else if (answer?.reason) toast(String(answer.reason), true)
+  })
 }
 
 /** FileReader → base64 without the data: prefix (the worker decodes it back to bytes). */
