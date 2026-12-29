@@ -824,8 +824,11 @@ kbd {
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 0;
   flex: none;
   margin-bottom: 4px;
 }
@@ -843,6 +846,11 @@ kbd {
   font-size: 16px;
   line-height: 1;
   cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 0;
   flex: none;
   margin-bottom: 2px;
 }
