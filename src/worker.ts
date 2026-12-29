@@ -1433,6 +1433,27 @@ function k(base: string): string {
     }
   })
 
+  // Orca rejects `agent models --agent <x>` for agents without a model dimension
+  // (capability_unsupported). The picker must keep showing that agent and let the user
+  // proceed without a model choice, so the CLI error is swallowed here.
+  orca.panels.handle('agent.models.soft', async ({ agent }) => {
+    const args = ['agent', 'models']
+    if (agent) args.push('--agent', agent)
+    const r = await orcaCli<{ models?: { id: string; label?: string; description?: string; efforts?: { value: string; label: string }[]; effortsKnown?: boolean; defaultEffort?: string }[] }>(args, 30_000)
+    if (!r.ok) return { ok: true, models: [], reason: r.message }
+    return {
+      ok: true,
+      models: (r.result.models ?? []).map((m) => ({
+        id: m.id,
+        label: m.label,
+        description: m.description,
+        efforts: m.efforts ?? [],
+        effortsKnown: m.effortsKnown ?? true,
+        defaultEffort: m.defaultEffort,
+      })),
+    }
+  })
+
   // The agents actually installed on this machine, so the picker only offers what can run
   // (Orca updates or a new install change the list; every open re-reads it).
   orca.panels.handle('agent.installed', async () => {

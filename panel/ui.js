@@ -938,9 +938,24 @@ export async function openModelPicker(node) {
     const opt = document.createElement('option')
     opt.value = a
     opt.textContent = a
+    setOptionIcon(opt, await iconUri(a))
     selAgent.append(opt)
   }
   selAgent.value = agents.includes(node.agent) ? node.agent : agents[0]
+  // 每个选项带官方图标（SVG 或 PNG data URI），选中行也显示。
+  const setOptionIcon = (opt, uri) => {
+    if (!uri) return
+    const wrap = document.createElement('span')
+    wrap.className = 'opt-icon'
+    if (uri.startsWith('<svg')) wrap.innerHTML = uri
+    else {
+      const img = document.createElement('img')
+      img.src = uri
+      img.alt = ''
+      wrap.append(img)
+    }
+    opt.appendChild(wrap)
+  }
   let currentModels = []
   const fillEfforts = () => {
     selEffort.innerHTML = `<option value="">${esc(view.t('effortDefault'))}</option>`
@@ -954,12 +969,13 @@ export async function openModelPicker(node) {
   }
   const fillModels = async () => {
     selModel.innerHTML = `<option value="">${esc(view.t('modelDefault'))}</option>`
-    const models = await ask('agent.models', { agent: selAgent.value })
+    const models = await ask('agent.models.soft', { agent: selAgent.value })
     currentModels = models?.ok ? models.models ?? [] : []
     for (const m of currentModels) {
       const opt = document.createElement('option')
       opt.value = m.id
       opt.textContent = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id
+      setOptionIcon(opt, await iconUri(selAgent.value))
       selModel.append(opt)
     }
     fillEfforts()
