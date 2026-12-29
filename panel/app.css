@@ -40,6 +40,22 @@ input,
 select {
   font: inherit;
   color: inherit;
+  scrollbar-width: thin;
+  scrollbar-color: var(--orca-muted-foreground) transparent;
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--orca-muted-foreground);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--orca-card-foreground);
 }
 button {
   border-radius: var(--orca-radius, 6px);
