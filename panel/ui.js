@@ -911,7 +911,7 @@ export async function openModelPicker(node) {
     <h3>${esc(node.name)} · ${esc(view.t('changeModel'))}</h3>
     <p style="color:var(--orca-muted-foreground);font-size:12px">${esc(view.t('changeModelHint'))}</p>
     <label>${esc(view.t('fAgent'))}</label>
-    <select id="selAgent"></select>
+    <div class="agent-row"><span id="agentPick"></span><select id="selAgent"></select></div>
     <label>${esc(view.t('fModel'))}</label>
     <select id="selModel"><option value="">${esc(view.t('modelDefault'))}</option></select>
     <label>${esc(view.t('fEffort'))}</label>
@@ -932,9 +932,8 @@ export async function openModelPicker(node) {
   const selModel = card.querySelector('#selModel')
   const selEffort = card.querySelector('#selEffort')
   // 原生 <select> 的 <option> 不支持内嵌 SVG/img（浏览器只渲染纯文本），
-  // 图标放在下拉正下方的独立一行 .agent-pick 里，随选中值联动。
-  const agentPick = document.createElement('div')
-  agentPick.className = 'agent-pick'
+  // 图标放在下拉左侧的独立 span 里，随选中值联动。
+  const agentPick = card.querySelector('#agentPick')
   const setAgentPick = async (agent) => {
     const uri = await iconUri(agent)
     if (!uri) {
@@ -953,7 +952,6 @@ export async function openModelPicker(node) {
     selAgent.append(opt)
   }
   selAgent.value = agents.includes(node.agent) ? node.agent : agents[0]
-  selAgent.after(agentPick)
   void setAgentPick(selAgent.value)
   selAgent.addEventListener('change', () => void setAgentPick(selAgent.value))
   let currentModels = []

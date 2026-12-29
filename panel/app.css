@@ -1009,19 +1009,29 @@ details.more[open] > summary::before {
   display: block;
   object-fit: contain;
 }
-.agent-pick {
+.agent-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 2px 0 6px;
-  font-size: 13px;
 }
-.agent-pick svg,
-.agent-pick img {
+.agent-row #agentPick {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+}
+.agent-row #agentPick svg,
+.agent-row #agentPick img {
   width: 18px;
   height: 18px;
   display: block;
   object-fit: contain;
+}
+.agent-row select {
+  flex: 1;
+  min-width: 0;
 }
 .model-pill .chev {
   color: var(--orca-muted-foreground);
