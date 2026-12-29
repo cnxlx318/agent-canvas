@@ -2,6 +2,26 @@
 /* global orca */
 'use strict'
 import { cam, live, sel, ui, view, MIN_W, MIN_H, MAX_W, MAX_H, LOD_FAR, LOD_MID, GRID, STATES, toast, cssVar, ask, persistEdits, persistFrames, pushHistory, nodeSize, nodeProgress, persistView } from './state.js'
+import { mascotAvatar } from './mascots.js'
+
+const avatarCache = new Map()
+
+/** Draw-time image for a bot avatar field (`mascot:<KEY>`); resolved once per key. */
+function nodeAvatarImg(avatar) {
+  const hit = avatarCache.get(avatar)
+  if (hit !== undefined) return hit
+  avatarCache.set(avatar, null)
+  void mascotAvatar(avatar).then((uri) => {
+    if (!uri) return
+    const img = new Image()
+    img.onload = () => {
+      avatarCache.set(avatar, img)
+      draw()
+    }
+    img.src = uri
+  })
+  return null
+}
 
 export const canvas = document.getElementById('view')
 export const ctx = canvas.getContext('2d')
@@ -652,6 +672,18 @@ function drawNode(node, far, mid) {
   const expanded = box.expanded
   const inner = w - padX * 2 - 8
   let cy = a.y + 10 * cam.scale * fs
+
+  // Bot 节点左上角：官方吉祥物头像（bot.json 的 mascot:<KEY>，worker 已同步到 storage）。
+  if (node.bot && node.avatar) {
+    const size = 18 * Math.min(1, cam.scale)
+    const img = nodeAvatarImg(node.avatar)
+    if (img) ctx.drawImage(img, a.x + 6 * cam.scale, a.y + 6 * cam.scale, size, size)
+    else {
+      ctx.fillStyle = cssVar('--orca-primary') || '#7aa2ff'
+      ctx.font = font(11, true)
+      ctx.fillText('●', a.x + 6 * cam.scale, a.y + 6 * cam.scale + size)
+    }
+  }
 
   // title: centered（需求 5：标题在上、居中）
   ctx.textAlign = 'center'

@@ -2,10 +2,7 @@
 // action through Orca's own CLI/host surfaces (doc §5: the canvas is a window, not a ledger).
 // The panel asks through orca.panels.handle; events push a rebuilt scene with canvas.changed.
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-// node:fs's readdir is not in the worker type shim, so reach it through the default export.
-import fsPromises from 'node:fs/promises'
-const readdirPromises = (fsPromises as { readdir?: (path: string) => Promise<string[]> }).readdir
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -16,6 +13,12 @@ import { STATE_META } from './states.ts'
 
 // ---- storage keys ----
 const K_UPDATE = 'updateSeen'
+/** Storage key holding the panel-visible bot mascot set (base64 webp), synced from Orca. */
+const K_BOT_MASCOTS = 'botMascots'
+/** Storage key holding the synced Orca agent icon set (inline SVG markup), synced from Orca. */
+const K_MODEL_ICONS = 'modelIcons'
+/** Storage key holding the avatar map (bot name → avatar field) refreshed from bot.json files. */
+const K_AVATARS = 'botAvatars'
 const K_LAYOUT = 'layout'
 const K_EDGES = 'edges'
 const K_GROUPS = 'groups'
@@ -108,7 +111,20 @@ function realDeps(): Deps {
     botList: async () => {
       if (cliOff()) return []
       const r = await testHooks.deps.run<{ bots?: BotRow[] }>(['bot', 'list'], 20_000)
-      return r.ok ? (r.result.bots ?? []) : null
+      if (!r.ok) return null
+      const bots = r.result.bots ?? []
+      // bot list has no avatar; read it from each bot's own bot.json (~/.orca/bots/<name>/bot.json).
+      const home = process.env.USERPROFILE ?? process.env.HOME ?? ''
+      for (const bot of bots) {
+        try {
+          const raw = await readFile(`${home}\\.orca\\bots\\${bot.name}\\bot.json`, 'utf8')
+          const parsed = JSON.parse(raw) as { avatar?: unknown }
+          bot.avatar = typeof parsed.avatar === 'string' ? parsed.avatar : null
+        } catch {
+          bot.avatar = null
+        }
+      }
+      return bots
     },
     hostList: async () => {
       if (cliOff()) return []
@@ -266,7 +282,7 @@ async function readOrcaIconChunk(): Promise<string | null> {
   if (!localAppData || process.platform !== 'win32') return null
   const dir = `${localAppData}\\Programs\\orca\\resources\\app.asar.unpacked\\out\\renderer\\assets`
   try {
-    const names = (await readdirPromises?.(dir)) ?? []
+    const names = (await readdir(dir)) ?? []
     const name = names.find((n: string) => /^AgentIcon-.*\.js$/.test(n))
     if (name) return await readFile(`${dir}\\${name}`, 'utf8')
   } catch {
@@ -310,9 +326,54 @@ async function syncIconsToStorage(): Promise<void> {
   try {
     const icons = await syncOrcaIcons()
     if (!icons) return
-    await workerApi?.storage.set('modelIcons', icons)
+    await workerApi?.storage.set(K_MODEL_ICONS, icons)
   } catch {
     /* icon sync is best-effort: the bundled snapshot stays usable */
+  }
+}
+
+/** Sync the official bot mascot webp set (bot-mascots/<KEY>.webp) into storage, keyed by mascot
+ *  key (A1…T1). Orca keeps them unpacked beside app.asar; base64 rides in storage for the panel. */
+async function syncBotMascots(): Promise<void> {
+  try {
+    const localAppData = process.env.LOCALAPPDATA
+    if (!localAppData || process.platform !== 'win32') return
+    const dir = `${localAppData}\\Programs\\orca\\resources\\app.asar.unpacked\\out\\renderer\\assets`
+    const names = (await readdir(dir)) ?? []
+    const out: Record<string, string> = {}
+    for (const key of ['A1', 'B1', 'D1', 'E1', 'F1', 'G1', 'H1', 'H2', 'I1', 'J1', 'K2', 'L2', 'M1', 'N1', 'O1', 'P3', 'Q1', 'R3', 'S2', 'T1']) {
+      const hit = names.find((n: string) => n.startsWith(`${key}-`) && !n.includes('cut') && !n.includes('rim') && !n.includes('large'))
+      if (!hit) continue
+      const bytes = await readFile(`${dir}\\${hit}`)
+      out[key] = bytes.toString('base64')
+    }
+    if (Object.keys(out).length > 0) await workerApi?.storage.set(K_BOT_MASCOTS, out)
+  } catch {
+    /* best-effort: the bundled snapshot stays usable */
+  }
+}
+
+/** Read every bot's avatar field straight from ~/.orca/bots/<name>/bot.json and push it into
+ *  storage, so the panel can paint the node avatar without waiting on a bot-list rebuild. */
+async function syncBotAvatars(): Promise<void> {
+  try {
+    const home = process.env.USERPROFILE ?? process.env.HOME ?? ''
+    if (!home) return
+    const dir = `${home}\\.orca\\bots`
+    const names = (await readdir(dir)) ?? []
+    const out: Record<string, string> = {}
+    for (const name of names) {
+      try {
+        const parsed = JSON.parse(await readFile(`${dir}\\${name}\\bot.json`, 'utf8')) as { name?: unknown; avatar?: unknown }
+        const botName = typeof parsed.name === 'string' ? parsed.name : name
+        out[botName] = typeof parsed.avatar === 'string' ? parsed.avatar : ''
+      } catch {
+        /* unreadable bot folder: skip */
+      }
+    }
+    await workerApi?.storage.set(K_AVATARS, out)
+  } catch {
+    /* best-effort */
   }
 }
 
@@ -608,6 +669,11 @@ function k(base: string): string {
   orca.events.on('agent.status.changed', scheduleRefresh)
   orca.events.on('workspace.created', scheduleRefresh)
   orca.events.on('workspace.removed', scheduleRefresh)
+  // Bot avatar changes land in ~/.orca/bots/<name>/bot.json — watch the store key so the canvas
+  // repaints the moment a person picks a different mascot in Orca's own bot settings.
+  orca.storage.onDidChange(({ key }) => {
+    if (key === K_AVATARS || key === K_MODEL_ICONS || key === K_BOT_MASCOTS) scheduleRefresh()
+  })
 
   orca.commands.register('agent-canvas.refresh', async () => {
     const payload = await refresh(true)
@@ -1168,9 +1234,23 @@ function k(base: string): string {
     return { ok: false, reason: '需要提供本地路径或 Git 地址' }
   })
 
-  orca.panels.handle('node.create', async ({ kind, name, purpose, agent, projectId, hostId, template, x, y }) => {
+  orca.panels.handle('node.create', async ({ kind, name, purpose, agent, projectId, hostId, template, existingBot, x, y }) => {
     await ensureLoaded()
     const key = `of_${Date.now().toString(36)}`
+    if (kind === 'bot' && existingBot) {
+      // Adopt an existing bot as a canvas node: it already lives in Orca, so the node points at
+      // it directly and the avatar/name stay two-way synced through bot.json + bot list.
+      const r = await testHooks.deps.run<{ bots?: BotRow[] }>(['bot', 'list'], 20_000)
+      const hit = r.ok ? (r.result.bots ?? []).find((b) => b.name === existingBot) : undefined
+      if (!hit) return { ok: false, reason: `找不到 Bot「${existingBot}」，请刷新后重试` }
+      if (x != null && y != null) {
+        store.layout[`bot:${hit.name}`] = { x, y }
+        await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
+      }
+      await audit('bot.adopt', existingBot)
+      scheduleRefresh()
+      return { ok: true }
+    }
     if (kind === 'bot') {
       // Creation stays in Orca's own flow: the create card is posted and the person confirms
       // it there. The canvas only marks the pending offer at the drop position (doc §6 权限沿用).
@@ -1557,8 +1637,14 @@ function k(base: string): string {
 
   workerApi = orca
 
-  // Keep the panel's icon store synced with the installed Orca (Orca update → new paths).
+  // Keep the panel's icon/mascot stores synced with the installed Orca (Orca update → new assets).
   void syncIconsToStorage().catch(() => undefined)
+  void syncBotMascots().catch(() => undefined)
+  // Bot folders are plain files Orca writes on its own schedule; poll them so avatar/name
+  // changes made outside the canvas still land here (Orca exposes no bot-changed event).
+  void syncBotAvatars().catch(() => undefined)
+  // Unref'd so the poll never keeps a test process alive.
+  setInterval(() => void syncBotAvatars().catch(() => undefined), 30_000).unref?.()
 
   // First paint: warm the snapshot so the panel's first request answers fast.
   void refresh(false).catch((error) => orca.log(`first refresh failed: ${errorMessage(error)}`))

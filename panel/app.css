@@ -1004,6 +1004,14 @@ details.more[open] > summary::before {
   color: var(--orca-muted-foreground);
   font-size: 9px;
 }
+.bot-avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  object-fit: cover;
+  vertical-align: middle;
+  margin-right: 4px;
+}
 /* 字号条 */
 .chat-font {
   display: flex;

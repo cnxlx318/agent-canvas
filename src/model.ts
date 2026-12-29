@@ -48,6 +48,8 @@ export type CanvasNode = {
   note?: string
   /** A canvas-local draft: not an Orca task until converted. Never styled like one. */
   draft?: boolean
+  /** The bot's Orca avatar field (`mascot:<KEY>`), read from ~/.orca/bots/<name>/bot.json. */
+  avatar?: string | null
   source: 'worktree' | 'bot' | 'offer' | 'draft'
 }
 

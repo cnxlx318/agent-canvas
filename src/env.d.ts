@@ -39,12 +39,16 @@ declare module 'node:url' {
 
 declare module 'node:fs/promises' {
   export function readFile(path: string, encoding: 'utf8'): Promise<string>
+  export function readFile(path: string): Promise<{ toString(encoding: 'base64'): string }>
   export function writeFile(path: string, data: string | Uint8Array, encoding?: 'utf8'): Promise<void>
   export function mkdir(path: string, options?: { recursive?: boolean }): Promise<string | undefined>
+  export function readdir(path: string): Promise<string[]>
 }
 
 declare var Buffer: {
   from(data: string, encoding: 'base64'): Uint8Array
+  from(data: Uint8Array): Uint8Array
+  from(data: { toString(encoding: 'base64'): string }): Uint8Array
 }
 
 declare var process: {
@@ -52,6 +56,8 @@ declare var process: {
   execPath?: string
   env: Record<string, string | undefined>
 }
+
+declare function setInterval(handler: () => void, ms: number): { unref?: () => void }
 
 interface PromiseConstructor {
   withResolvers<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (reason?: unknown) => void }

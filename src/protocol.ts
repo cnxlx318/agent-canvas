@@ -92,6 +92,8 @@ declare module 'orca' {
         projectId?: string
         hostId?: string
         template?: string
+        /** Existing bot to adopt as a canvas node (pick-from-existing flow). */
+        existingBot?: string
         x?: number
         y?: number
       }

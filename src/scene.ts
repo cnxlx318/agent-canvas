@@ -43,7 +43,7 @@ export type PsWorktree = {
   linkedGitLabIssue?: string | null
   linkedItems?: { kind?: string; url?: string; label?: string }[]
 }
-export type BotRow = { id: string; name: string; agent?: string | null; paused?: boolean; specialty?: string; linked?: unknown[]; chats?: { count?: number; home?: boolean } }
+export type BotRow = { id: string; name: string; agent?: string | null; paused?: boolean; specialty?: string; linked?: unknown[]; chats?: { count?: number; home?: boolean }; avatar?: string | null }
 export type HostRow = { id: string; name: string; kind?: string; connected?: boolean; machineName?: string }
 export type AutomationRow = { id: string; name: string; workspaceId?: string | null; projectId?: string | null; schedule?: string | null; nextRunAt?: number | null; enabled?: boolean; hostId?: string | null }
 export type GateRow = { id: string; task?: string | null; question?: string; options?: string[]; createdAt?: number; status?: string; runId?: string | null }
@@ -173,6 +173,7 @@ export function buildScene(input: SceneInput): Snapshot {
       todoCount: 0,
       bot: bot.name,
       botHome: true,
+      avatar: bot.avatar ?? null,
       worktreeId: null,
       source: 'bot',
     }

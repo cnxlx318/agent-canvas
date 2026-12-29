@@ -5,6 +5,7 @@
 import { ask, board, cam, live, sel, STATES, toast, ui, view, pushHistory, persistEdits, nodeSize } from './state.js'
 import { draw, flyTo, toggleExpand } from './render.js'
 import { iconFor } from './model-icons.js'
+import { mascotAvatar } from './mascots.js'
 
 const $ = (id) => document.getElementById(id)
 
@@ -712,6 +713,16 @@ export function chatSection(node) {
     const g = modelBtn.querySelector('.glyph')
     if (g && svg) g.innerHTML = svg
   })
+  // Bot 节点在抽屉里也显示官方吉祥物头像（和 nodebar、画布节点同一套 storage 同步）。
+  if (node.bot && node.avatar) {
+    const av = document.createElement('img')
+    av.className = 'bot-avatar'
+    av.alt = ''
+    void mascotAvatar(node.avatar).then((uri) => {
+      if (uri) av.src = uri
+    })
+    badges.prepend(av)
+  }
 
   const stream = document.createElement('div')
   stream.className = 'chat-stream'
@@ -1279,6 +1290,14 @@ export function openCreate(template, at, kind, prefill) {
       <button data-kind="project" aria-pressed="false">${esc(view.t('kindProject'))}</button>
       <button data-kind="chat" aria-pressed="false" aria-disabled="true" title="${esc(view.t('chatNeedsDesktop'))}">${esc(view.t('kindChat'))}</button>
     </div>
+    <div class="seg" id="botPickSeg" role="group" aria-label="${esc(view.t('botSource'))}">
+      <button data-src="existing" aria-pressed="true">${esc(view.t('pickExisting'))}</button>
+      <button data-src="new" aria-pressed="false">${esc(view.t('pickNew'))}</button>
+    </div>
+    <div id="rowBotPick" hidden>
+      <label>${esc(view.t('pickBot'))}</label>
+      <select id="fBotPick"></select>
+    </div>
     <div id="rowName"><label>${esc(view.t('fName'))}</label>
     <input id="fName" value="${esc(prefill?.name ?? (template && !template.members ? template.name : ''))}" /></div>
     <div id="rowPurpose"><label>${esc(view.t('fPurpose'))}</label>
@@ -1312,17 +1331,36 @@ export function openCreate(template, at, kind, prefill) {
     project: card.querySelector('#projRow'),
     path: card.querySelector('#pathRow'),
     auth: card.querySelector('#authRow'),
+    botPick: card.querySelector('#rowBotPick'),
+    botSeg: card.querySelector('#botPickSeg'),
   }
+  let botSource = 'existing'
+  const botPick = card.querySelector('#fBotPick')
+  const fillBotPick = () => {
+    const names = [...live.nodes.values()].filter((n) => n.bot).map((n) => n.bot)
+    const uniq = [...new Set(names)]
+    botPick.innerHTML = uniq.length
+      ? uniq.map((b) => `<option value="${esc(b)}">${esc(b)}</option>`).join('')
+      : `<option value="">${esc(view.t('noBotsYet'))}</option>`
+  }
+  fillBotPick()
   const sync = () => {
     seg.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.kind === kind)))
-    rows.name.hidden = rows.purpose.hidden = kind === 'project'
-    rows.host.hidden = rows.agent.hidden = rows.auth.hidden = kind === 'project'
+    const isBot = kind === 'bot'
+    rows.botSeg.hidden = !isBot
+    rows.botPick.hidden = !isBot || botSource !== 'existing'
+    rows.name.hidden = rows.purpose.hidden = kind === 'project' || (isBot && botSource === 'existing')
+    rows.host.hidden = rows.agent.hidden = rows.auth.hidden = kind === 'project' || (isBot && botSource === 'existing')
     rows.project.hidden = kind !== 'worktree'
     rows.path.hidden = kind !== 'project'
   }
   seg.forEach((b) => b.addEventListener('click', () => {
     if (b.dataset.kind === 'chat') return toast(view.t('chatNeedsDesktop'), true)
     kind = b.dataset.kind
+    sync()
+  }))
+  card.querySelectorAll('#botPickSeg [data-src]').forEach((b) => b.addEventListener('click', () => {
+    botSource = b.dataset.src
     sync()
   }))
   sync()
@@ -1355,6 +1393,25 @@ export function openCreate(template, at, kind, prefill) {
     }
     const name = card.querySelector('#fName').value.trim()
     const purpose = card.querySelector('#fPurpose').value.trim()
+    if (kind === 'bot' && botSource === 'existing') {
+      const picked = card.querySelector('#fBotPick').value
+      if (!picked) {
+        toast(view.lang === 'zh' ? '请选择要接入画布的 Bot' : 'pick a bot to bring into the canvas', true)
+        return
+      }
+      const okBtn2 = card.querySelector('#fOk')
+      okBtn2.disabled = true
+      okBtn2.textContent = '…'
+      const adopted = await ask('node.create', { kind: 'bot', existingBot: picked, x: positions.x, y: positions.y })
+      okBtn2.disabled = false
+      okBtn2.textContent = view.t('create')
+      if (adopted?.ok) {
+        close()
+        toast(view.t('botAdopted', picked))
+        await window.__canvasRefresh?.()
+      } else if (adopted?.reason) toast(String(adopted.reason), true)
+      return
+    }
     if (!name || !purpose) {
       toast(view.lang === 'zh' ? '名称与职责都要填写' : 'name and duty are both required', true)
       return
