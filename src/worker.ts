@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { orcaCli, type CliResult } from './cli.ts'
 import { buildScene, createsCycle, type AutomationRow, type BotRow, type GateRow, type HostRow, type PsWorktree } from './scene.ts'
-import type { AuditEntry, CanvasEdge, CanvasFrame, CanvasGroup, CanvasStatePayload, CanvasTemplate, ChatEntry, CreateMeta, DraftRow, FlowMember, LayoutMap, NodeView, OfferRow, SessionUsage, Snapshot, StepItem, UserTemplate } from './model.ts'
+import type { AuditEntry, CanvasEdge, CanvasFrame, CanvasGroup, CanvasNode, CanvasStatePayload, CanvasTemplate, ChatEntry, CreateMeta, FlowMember, LayoutMap, NodeView, OfferRow, SessionUsage, Snapshot, StepItem, UserTemplate } from './model.ts'
 import { STATE_META } from './states.ts'
 
 // ---- storage keys ----
@@ -29,7 +29,7 @@ const K_FLOWS = 'flows'
 const K_VIEWS = 'views'
 const K_NOTES = 'notes'
 const K_STEPS = 'steps'
-const K_DRAFTS = 'drafts'
+
 const K_HIDDEN = 'hidden'
 const K_USER_TPLS = 'userTemplates'
 const K_ROUTING = 'routing'
@@ -413,7 +413,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     views: {} as Record<string, NodeView>,
     notes: {} as Record<string, string>,
     stepLists: {} as Record<string, StepItem[]>,
-    drafts: [] as DraftRow[],
     hidden: [] as string[],
     userTpls: [] as UserTemplate[],
     routing: 'pcb' as 'pcb' | 'bezier',
@@ -452,7 +451,6 @@ function k(base: string): string {
     store.views = await loadRecord<NodeView>(orca, k(K_VIEWS))
     store.notes = await loadRecord<string>(orca, k(K_NOTES))
     store.stepLists = await loadRecord<StepItem[]>(orca, k(K_STEPS))
-    store.drafts = await loadArray<DraftRow>(orca, k(K_DRAFTS))
     store.hidden = await loadArray<string>(orca, k(K_HIDDEN))
     store.userTpls = await loadArray<UserTemplate>(orca, k(K_USER_TPLS))
     const routing = await orca.storage.get(k(K_ROUTING))
@@ -567,24 +565,7 @@ function k(base: string): string {
     }
     lastAttention = ids
 
-    // Draft nodes: canvas-local placeholders (克隆空节点). They never claim a task state.
     const hidden = new Set(store.hidden)
-    for (const draft of store.drafts) {
-      snapshot.nodes.push({
-        id: draft.id,
-        name: draft.name,
-        purpose: draft.content ?? '本地草稿：还没有对应的 Orca 任务',
-        host: 'local',
-        hostConnected: true,
-        state: 'idle',
-        summary: '草稿：可在右键菜单里转为创建卡片',
-        detail: '本地草稿，未启动任何任务',
-        todoCount: 0,
-        draft: true,
-        source: 'draft',
-      })
-      if (store.layout[draft.id] == null) store.layout[draft.id] = { x: draft.x, y: draft.y }
-    }
 
     // 双向同步·自动归框: a node the person never placed, whose repo matches a 项目框, lands
     // inside that box (grid fill, first free cell) — new Orca sessions show up grouped（新会话
@@ -634,8 +615,7 @@ function k(base: string): string {
     }
 
     for (const node of snapshot.nodes) {
-      // A draft's own wording survives; real nodes get the person's note or the Chinese line.
-      node.detail = store.notes[node.id] || (node.draft ? node.detail : zhDetail(node))
+      node.detail = store.notes[node.id] || zhDetail(node)
       if (store.stepLists[node.id]?.length) node.steps = store.stepLists[node.id]
     }
     snapshot.nodes = snapshot.nodes.filter((n) => !hidden.has(n.id))
@@ -890,47 +870,6 @@ function k(base: string): string {
     return { ok: true } as const
   })
 
-  // ---- draft nodes (克隆空节点 / 新建空节点 / 连线落在空白) ----
-  orca.panels.handle('node.draftAdd', async ({ name, content, x, y }) => {
-    await ensureLoaded()
-    const title = String(name ?? '').trim()
-    if (!title) return { ok: false, reason: '节点名称不能为空' }
-    const id = `draft:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
-    const px = Number(x) || 0
-    const py = Number(y) || 0
-    store.drafts.push({ id, name: title, content: String(content ?? '').trim() || undefined, x: px, y: py, createdAt: Date.now() })
-    store.layout[id] = { x: px, y: py }
-    await orca.storage.set(k(K_DRAFTS), jsonSafe(store.drafts))
-    await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
-    await audit('node.draftAdd', title)
-    // Awaited: the panel may wire this node in the very next request, and the edge handler
-    // validates both ends against the snapshot.
-    await refresh(true)
-    return { ok: true, id }
-  })
-
-  // A draft becomes a real task only through Orca's own create card; the draft then retires.
-  orca.panels.handle('node.draftConvert', async ({ id }) => {
-    await ensureLoaded()
-    const draft = store.drafts.find((d) => d.id === id)
-    if (!draft) return { ok: false, reason: '草稿节点不存在' }
-    const args = ['bot', 'create', '--offer', '--name', draft.name, '--purpose', draft.content || draft.name]
-    const r = await testHooks.deps.run<Record<string, unknown>>(args, 20_000)
-    if (!r.ok) return { ok: false, reason: `创建卡片未能发出：${r.message || r.code}` }
-    const key = `of_${Date.now().toString(36)}`
-    store.offers.push({ key, name: draft.name, purpose: draft.content || draft.name, createdAt: Date.now() })
-    store.layout[`offer:${key}`] = { x: draft.x, y: draft.y }
-    store.drafts = store.drafts.filter((d) => d.id !== id)
-    store.hidden = store.hidden.filter((h) => h !== id)
-    await orca.storage.set(k(K_OFFERS), jsonSafe(store.offers))
-    await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
-    await orca.storage.set(k(K_DRAFTS), jsonSafe(store.drafts))
-    await orca.storage.set(k(K_HIDDEN), jsonSafe(store.hidden))
-    await audit('node.draftConvert', `${draft.name} → 创建卡片`)
-    void refresh(true)
-    return { ok: true }
-  })
-
   // Hiding is a canvas-view concern only: the task keeps running in Orca (需求 2 的删除安全边界).
   orca.panels.handle('node.hide', async ({ nodeId, hidden }) => {
     await ensureLoaded()
@@ -944,7 +883,7 @@ function k(base: string): string {
     return { ok: true, hidden: store.hidden }
   })
 
-  // Real deletion, per node kind: drafts/offers are canvas-local; a worktree goes through
+  // Real deletion, per node kind: offers are canvas-local; a worktree goes through
   // Orca's own `worktree rm`, which refuses (without --force) when work is uncommitted.
   // The panel confirms the name in its dialog before calling; the id is exact.
   orca.panels.handle('node.delete', async ({ nodeId }) => {
@@ -952,21 +891,6 @@ function k(base: string): string {
     if (!lastSnapshot) await build()
     const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
     if (!node) return { ok: false, reason: '节点不存在，可能已被删除' }
-    if (node.source === 'draft') {
-      store.drafts = store.drafts.filter((d) => d.id !== nodeId)
-      delete store.notes[nodeId]
-      delete store.views[nodeId]
-      delete store.stepLists[nodeId]
-      store.edges = store.edges.filter((e) => e.from !== nodeId && e.to !== nodeId)
-      await orca.storage.set(k(K_DRAFTS), jsonSafe(store.drafts))
-      await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
-      await orca.storage.set(k(K_NOTES), jsonSafe(store.notes))
-      await orca.storage.set(k(K_VIEWS), jsonSafe(store.views))
-      await orca.storage.set(k(K_STEPS), jsonSafe(store.stepLists))
-      await audit('node.delete', `草稿 ${node.name} 已删除`)
-      void refresh(true)
-      return { ok: true }
-    }
     if (node.source === 'offer') {
       store.offers = store.offers.filter((o) => `offer:${o.key}` !== nodeId)
       delete store.layout[nodeId]
@@ -1090,22 +1014,33 @@ function k(base: string): string {
   })
 
   // ---- direct chat with the node's agent (需求: 节点里就能像会话里一样交互) ----
-  // A chat agent node carries `sessionId` (its Orca session); `agent send` writes into that
-  // very conversation, so the person can talk to it right on the canvas.
+  // Deliver one message to a node: an existing session gets `agent send`; a workspace node
+  // without a session yet (有项目/群聊但还没开始会话) is *started* — `agent launch --prompt`
+  // opens its first session with this message. Bots without a worktree can't be launched from
+  // here (they answer wakes/chats in Orca).
+  async function deliver(node: CanvasNode, text: string, now = false): Promise<CliResult<unknown>> {
+    if (node.sessionId) {
+      const args = ['agent', 'send', node.sessionId, text]
+      if (now) args.push('--now')
+      return testHooks.deps.run(args, 15_000)
+    }
+    if (!node.worktreeId) return { ok: false, code: 'no_session', message: '该 Bot 由 Orca 管理，请在 Orca 里与它对话' }
+    const agent = node.agent ?? (await testHooks.deps.agentsInstalled())[0] ?? 'omp'
+    return testHooks.deps.run(['agent', 'launch', '--agent', agent, '--worktree', node.worktreeId, '--prompt', text], 60_000)
+  }
+
   orca.panels.handle('node.send', async ({ nodeId, text, now }) => {
     if (!lastSnapshot) await build()
     const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
     if (!node) return { ok: false, reason: '节点不存在' }
-    if (!node.sessionId) return { ok: false, reason: '该节点当前没有可对话的会话（仅聊天型 Agent 可对话）' }
     const trimmed = text.trim()
     if (!trimmed) return { ok: false, reason: '消息不能为空' }
-    const args = ['agent', 'send', node.sessionId, trimmed]
-    if (now) args.push('--now')
-    const r = await testHooks.deps.run(args, 15_000)
+    const started = !node.sessionId && !!node.worktreeId
+    const r = await deliver(node, trimmed, now)
     if (!r.ok) return { ok: false, reason: r.message || r.code }
-    await audit('node.send', `${node.name}：${trimmed.slice(0, 60)}`)
+    await audit('node.send', `${started ? '启动会话' : '发送'} ${node.name}：${trimmed.slice(0, 60)}`)
     scheduleRefresh()
-    return { ok: true }
+    return { ok: true, started }
   })
 
   // Transcript + usage for the detail panel's chat tab. `agent read` gives the recent entries;
@@ -1114,7 +1049,9 @@ function k(base: string): string {
     if (!lastSnapshot) await build()
     const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
     if (!node) return { ok: false, reason: '节点不存在' }
-    if (!node.sessionId) return { ok: false, reason: '该节点没有可读取的会话' }
+    // A workspace node whose first session hasn't started yet: an empty transcript, not an
+    // error — the chat box stays open and its first send starts the session.
+    if (!node.sessionId) return { ok: true, entries: [], usage: null, agent: node.agent ?? null, state: null }
     const r = await testHooks.deps.run<{ entries?: ChatEntry[]; state?: string; agent?: string }>(
       ['agent', 'read', node.sessionId, '--limit', String(Math.min(Math.max(limit ?? 30, 1), 100))],
       15_000
@@ -1138,7 +1075,6 @@ function k(base: string): string {
     const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
     if (!node) return { ok: false, reason: '节点不存在' }
     if (!node.path) return { ok: false, reason: '该节点还没有工作区，无法放附件' }
-    if (!node.sessionId) return { ok: false, reason: '该节点当前没有可对话的会话' }
     const safe = name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 120) || '附件'
     const dir = `${node.path.replace(/[\\/]+$/, '')}/.agent-canvas-uploads`
     const target = `${dir}/${Date.now().toString(36)}-${safe}`
@@ -1150,7 +1086,7 @@ function k(base: string): string {
     }
     const note = (text ?? '').trim()
     const message = `【画布附件】${note ? note + '\n' : ''}文件已放在：${target}（请读取它）`
-    const r = await testHooks.deps.run(['agent', 'send', node.sessionId, message], 15_000)
+    const r = await deliver(node, message)
     if (!r.ok) return { ok: false, reason: `附件已放但消息未送达：${r.message || r.code}`, path: target }
     await audit('node.attach', `${node.name}：${safe}`)
     scheduleRefresh()
@@ -1162,11 +1098,10 @@ function k(base: string): string {
     if (!lastSnapshot) await build()
     const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
     if (!node) return { ok: false, reason: '节点不存在' }
-    if (!node.sessionId) return { ok: false, reason: '该节点当前没有可对话的会话' }
     if (!existsSync(path)) return { ok: false, reason: `文件不存在：${path}` }
     const note = (text ?? '').trim()
     const message = `【画布附件】${note ? note + '\n' : ''}文件在：${path}（请读取它）`
-    const r = await testHooks.deps.run(['agent', 'send', node.sessionId, message], 15_000)
+    const r = await deliver(node, message)
     if (!r.ok) return { ok: false, reason: r.message || r.code }
     await audit('node.attachPath', `${node.name}：${path}`)
     scheduleRefresh()

@@ -612,13 +612,7 @@ function drawNode(node, far, mid) {
   ctx.fill()
   ctx.lineWidth = selected ? 2.4 : hovered ? 1.6 : 1
   ctx.strokeStyle = selected ? cssVar('--orca-primary') || '#7aa2ff' : cssVar('--orca-border') || '#444'
-  // A draft is not a task（草稿永不伪装成任务）: dashed border, muted title.
-  if (node.draft) {
-    ctx.setLineDash([6, 4])
-    ctx.strokeStyle = cssVar('--orca-muted-foreground') || '#777'
-  }
   ctx.stroke()
-  ctx.setLineDash([])
 
   if (node.state === 'offline') {
     // 失联：斜纹底 + 状态文字，节点不消失（doc §6）。
@@ -688,18 +682,14 @@ function drawNode(node, far, mid) {
   // title: centered（需求 5：标题在上、居中）
   ctx.textAlign = 'center'
   ctx.textBaseline = 'top'
-  ctx.fillStyle = node.draft ? cssVar('--orca-muted-foreground') || '#999' : cssVar('--orca-card-foreground') || '#eee'
+  ctx.fillStyle = cssVar('--orca-card-foreground') || '#eee'
   ctx.font = font(13, true)
   ctx.fillText(clip(ctx, node.name, inner), a.x + w / 2, cy)
   cy += 17 * fs * cam.scale
 
-  // draft badge or state chip: icon + text, never color alone (doc §5)
+  // state chip: icon + text, never color alone (doc §5)
   ctx.font = font(11)
-  if (node.draft) {
-    ctx.fillStyle = cssVar('--orca-muted-foreground') || '#888'
-    ctx.fillText(`◌ ${view.t('draftBadge')}`, a.x + w / 2, cy)
-    cy += 15 * fs * cam.scale
-  } else {
+  {
     const label = view.stateLabel(node.state)
     const chipW = ctx.measureText(`${meta.icon} ${label}`).width + 10
     ctx.fillStyle = color
@@ -1181,8 +1171,7 @@ canvas.addEventListener('pointerup', async (event) => {
     const from = ui.linkFrom
     ui.linkFrom = null
     if (target && target.id !== from) await addEdge(from, target.id)
-    // Dropped on empty canvas（需求 3）: offer to create the node right there and wire it.
-    else if (!target) window.dispatchEvent(new CustomEvent('canvas:link-blank', { detail: { from, wx: w.x, wy: w.y, clientX: event.clientX, clientY: event.clientY } }))
+    // Released over empty canvas with no target: just clear the pending wire.
     else draw()
   } else if (drag && drag.mode === 'resize') {
     const s = live.views[drag.id]
@@ -1238,7 +1227,7 @@ function expandedHeight(node, w) {
   const padX = 20
   const perLine = Math.max(8, Math.floor((w - padX) / (11.5 * nodeSize(node).font)))
   const lines = Math.max(2, Math.ceil(text.length / perLine))
-  const header = node.draft ? 78 : 96
+  const header = 96
   const bar = nodeProgress(node) ? 34 : 12
   return Math.min(MAX_H, header + lines * 17 + bar)
 }

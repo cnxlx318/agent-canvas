@@ -18,13 +18,9 @@ declare module 'orca' {
     'canvas.steps': { input: { nodeId: string; steps: { text: string; done: boolean }[] }; output: { ok: true } }
     /** Edge routing style: PCB orthogonal walk vs bezier. */
     'canvas.routing': { input: { mode: 'pcb' | 'bezier' }; output: { ok: true } }
-    /** A canvas-local draft node: empty until the person fills it; never fakes a task. */
-    'node.draftAdd': { input: { name: string; content?: string; x: number; y: number }; output: { ok: boolean; id?: string; reason?: string } }
-    /** Turn a draft into a real Orca create card (same flow as 新建 Bot). */
-    'node.draftConvert': { input: { id: string }; output: { ok: boolean; reason?: string } }
     /** Remove a node from the canvas view only (task keeps running in Orca). */
     'node.hide': { input: { nodeId: string; hidden: boolean }; output: { ok: boolean; hidden?: string[] } }
-    /** Delete a node for real: drafts/offers vanish, worktrees go through Orca's own rm. */
+    /** Delete a node for real: offers vanish, worktrees go through Orca's own rm. */
     'node.delete': { input: { nodeId: string }; output: { ok: boolean; reason?: string } }
     /** Save/delete a preset template the person made (builtin ones refuse deletion). */
     'canvas.templateSave': { input: { name: string; purpose: string; steps: string[] }; output: { ok: boolean; id?: string; reason?: string } }
@@ -56,7 +52,7 @@ declare module 'orca' {
     /** Direct chat with the node's agent: queue (or with `now`, steer) a message into its
      *  live session. Same channel the todo reply uses — the person talks, the agent answers
      *  back into the same Orca conversation. */
-    'node.send': { input: { nodeId: string; text: string; now?: boolean }; output: { ok: boolean; reason?: string } }
+    'node.send': { input: { nodeId: string; text: string; now?: boolean }; output: { ok: boolean; started?: boolean; reason?: string } }
     /** Recent transcript of the node's agent session, for the detail panel's chat tab.
      *  `entries` come from `agent read`; `usage` from host `agent.listSessions` when found. */
     'node.chat': {

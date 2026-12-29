@@ -208,29 +208,7 @@ test('the refresh command reports the canvas without throwing when the CLI is ab
   await worker.deactivate()
 })
 
-test('draft nodes live in canvas storage and vanish on delete, never faking a task', async () => {
-  fixture()
-  const h = host()
-  const worker = await mountWorker(main, { host: h })
-  await state(worker)
-  const added = await worker.request('node.draftAdd', { name: '想法草稿', x: 12, y: 34 })
-  assert.equal(added.ok, true)
-  const draftId = String(added.id)
-  const payload = await state(worker)
-  const draft = payload.snapshot.nodes.find((n) => n.id === draftId)
-  assert.equal(draft?.source, 'draft')
-  assert.equal(draft?.draft, true, 'the panel needs the flag to draw it as a draft')
-  assert.equal(draft?.state, 'idle', 'a draft never claims a task state')
-  assert.deepEqual(payload.layout[draftId], { x: 12, y: 34 }, 'it lands where it was dropped')
-
-  const deleted = await worker.request('node.delete', { nodeId: draftId })
-  assert.equal(deleted.ok, true)
-  const after = await state(worker)
-  assert.ok(!after.snapshot.nodes.some((n) => n.id === draftId))
-  await worker.deactivate()
-})
-
-test('a chatting node sends straight into its Orca session, and refuses one without a session', async () => {
+test('a chatting node sends into its session; a sessionless workspace node is started', async () => {
   const calls: string[][] = []
   fixture()
   main.testHooks.deps.run = async <T>(args: string[]) => {
@@ -242,6 +220,7 @@ test('a chatting node sends straight into its Orca session, and refuses one with
   // wt-2 carries orcaSessionId 'e1' — the canvas talks to that very conversation.
   const sent = await worker.request('node.send', { nodeId: 'wt-2', text: '换个方案 B' })
   assert.equal(sent.ok, true)
+  assert.equal(sent.started, false, 'an existing session is a plain send, not a start')
   assert.deepEqual(calls.at(-1)?.slice(0, 3), ['agent', 'send', 'e1'])
   assert.equal(calls.at(-1)?.[3], '换个方案 B')
 
@@ -249,10 +228,13 @@ test('a chatting node sends straight into its Orca session, and refuses one with
   assert.equal(steered.ok, true)
   assert.equal(calls.at(-1)?.includes('--now'), true, '插话必须走 --now')
 
-  // wt-1 has no chat session: the canvas must say so instead of faking a send.
-  const noSession = await worker.request('node.send', { nodeId: 'wt-1', text: '在吗' })
-  assert.equal(noSession.ok, false)
-  assert.match(String(noSession.reason), /会话/)
+  // wt-1 is a workspace with no session yet: the first message starts one via `agent launch --prompt`.
+  const started = await worker.request('node.send', { nodeId: 'wt-1', text: '在吗' })
+  assert.equal(started.ok, true)
+  assert.equal(started.started, true, 'a fresh workspace node reports that it just started')
+  assert.deepEqual(calls.at(-1)?.slice(0, 2), ['agent', 'launch'], '启动走 agent launch')
+  assert.equal(calls.at(-1)?.includes('--worktree'), true)
+  assert.ok(calls.at(-1)?.includes('在吗'), '首条消息作为 --prompt 传入')
   await worker.deactivate()
 })
 
@@ -276,8 +258,10 @@ test('the chat tab reads the transcript back and reports usage counts', async ()
   assert.equal(chat.usage?.messageCount, 12, '上下文条靠宿主的历史计数')
   assert.equal(chat.usage?.totalTokens, 4200)
 
+  // a workspace without a session yet: empty transcript, not an error (the box stays usable)
   const noSession = await worker.request('node.chat', { nodeId: 'wt-1' })
-  assert.equal(noSession.ok, false)
+  assert.equal(noSession.ok, true)
+  assert.deepEqual(noSession.entries, [], '还没开始会话的节点给空时间线')
   await worker.deactivate()
 })
 

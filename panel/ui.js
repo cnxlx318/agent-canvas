@@ -47,13 +47,6 @@ export function applyI18n() {
     $('nodebarSend').title = view.t('chatSend')
     $('nodebarOpen').title = view.t('chatTab')
   }
-  if ($('draftbar')) {
-    $('draftbarBadge').textContent = view.t('draftBadge')
-    $('draftbarHint').textContent = view.t('draftbarHint')
-    $('draftbarConvert').textContent = view.t('draftbarConvert')
-    $('draftbarEdit').textContent = view.t('draftbarEdit')
-    $('draftbarDel').textContent = view.t('draftbarDelete')
-  }
   renderInbox()
   renderTemplates()
   renderGroups()
@@ -589,7 +582,8 @@ export function openDrawer(nodeId) {
   }
 
   // 交互页签：画布里直接和这个 Agent 对话（发送/追加指示/读回复/上下文条/附件）。
-  if (node.sessionId) drawer.append(chatSection(node))
+  // 有工作区但还没开始会话的节点也显示——空时间线，发第一条即启动会话。
+  if (node.sessionId || node.worktreeId) drawer.append(chatSection(node))
 
   // recent log (doc P0-3)
   if (node.worktreeId) {
@@ -822,7 +816,7 @@ export function chatSection(node) {
     send.disabled = false
     if (answer?.ok) {
       input.value = ''
-      toast(now ? view.t('chatSteered') : view.t('chatSent'))
+      toast(answer.started ? view.t('chatStarted') : now ? view.t('chatSteered') : view.t('chatSent'))
       await load()
     } else if (answer?.reason) toast(String(answer.reason), true)
   }
@@ -1293,14 +1287,9 @@ export function buildCtxMenu(detail, actions) {
       { label: view.t('menuFontUp'), run: () => actions.font(nodeId, 1) },
       { label: view.t('menuFontDown'), run: () => actions.font(nodeId, -1) },
       { label: view.t('menuCopy'), run: () => actions.copy(nodeId) },
-      { label: view.t('menuClone'), run: () => actions.clone(nodeId) }
+      null,
+      { label: view.t('menuHide'), run: () => actions.remove(nodeId) }
     )
-    if (node.draft) {
-      items.push(null, { label: view.t('menuConvert'), run: () => actions.convert(nodeId) })
-    }
-    items.push(null, node.draft
-      ? { label: view.t('menuDelete'), danger: true, run: () => actions.remove(nodeId) }
-      : { label: view.t('menuHide'), run: () => actions.remove(nodeId) })
     showCtxMenu(clientX, clientY, items)
     return
   }
@@ -1308,15 +1297,11 @@ export function buildCtxMenu(detail, actions) {
   items.push(
     { label: view.t('menuNewBot'), run: () => actions.create('bot', wx, wy) },
     { label: view.t('menuNewWt'), run: () => actions.create('worktree', wx, wy) },
-    { label: view.t('menuNewDraft'), run: () => actions.draft(wx, wy) },
     null,
     // 大框：项目容器 / 群聊容器（ComfyUI 式，框住节点、专属右键菜单）。
     { label: view.t('menuNewProjectFrame'), run: () => actions.newFrame('project', wx, wy) },
     { label: view.t('menuNewGroupFrame'), run: () => actions.newFrame('group', wx, wy) }
   )
-  if (actions.linkFrom) {
-    items.unshift({ label: view.t('menuCreateHere'), run: () => actions.draft(wx, wy, actions.linkFrom) })
-  }
   items.push(null,
     { label: view.t('menuAutoLayout'), run: actions.autoLayout },
     { label: view.t('menuFit'), run: actions.fit },

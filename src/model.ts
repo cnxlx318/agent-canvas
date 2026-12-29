@@ -46,11 +46,9 @@ export type CanvasNode = {
   detail?: string
   /** Person's own content text for the node (editable; shown expanded). */
   note?: string
-  /** A canvas-local draft: not an Orca task until converted. Never styled like one. */
-  draft?: boolean
   /** The bot's Orca avatar field (`mascot:<KEY>`), read from ~/.orca/bots/<name>/bot.json. */
   avatar?: string | null
-  source: 'worktree' | 'bot' | 'offer' | 'draft'
+  source: 'worktree' | 'bot' | 'offer'
 }
 
 export type EdgeKind = 'orchestration' | 'manual'
@@ -174,16 +172,6 @@ export type CanvasStatePayload = {
 
 /** Size/font/expand overrides for one node. */
 export type NodeView = { w?: number; h?: number; font?: number; expanded?: boolean }
-
-/** A canvas-local draft node: lives in canvas storage, never pretends to be an Orca task. */
-export type DraftRow = {
-  id: string
-  name: string
-  content?: string
-  x: number
-  y: number
-  createdAt: number
-}
 
 /** A preset template the person created (deletable; builtin templates are not). */
 export type UserTemplate = {

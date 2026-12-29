@@ -3,7 +3,7 @@
 'use strict'
 import { ask, board, cam, live, nodeSize, persistEdits, persistView, pushHistory, redo, sel, STATES, ui, undo, view, toast, clearCssCache } from './state.js'
 import { centerOn, computeBounds, draw, fitView, nodePosOf, resize, worldToScreen } from './render.js'
-import { applyI18n, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, openModelPicker, openNoteEditor, promptEdgeLabel, readAsBase64, renderGroups, renderInbox, renderTemplates } from './ui.js'
+import { applyI18n, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, openModelPicker, promptEdgeLabel, readAsBase64, renderGroups, renderInbox, renderTemplates } from './ui.js'
 import { iconUri } from './model-icons.js'
 
 const $ = (id) => document.getElementById(id)
@@ -536,36 +536,6 @@ stage.addEventListener('drop', async (e) => {
 })
 
 // ---------- context menu (需求 1、2、3) ----------
-/** Create a draft node at a world point; optionally wire `from` to it right away. */
-async function addDraft(x, y, connectFrom) {
-  const answer = await ask('node.draftAdd', { name: view.lang === 'zh' ? '新节点' : 'New node', x, y })
-  if (answer?.ok) {
-    toast(view.t('droppedNode'))
-    if (connectFrom && answer.id) {
-      const edge = await ask('canvas.edgeAdd', { from: connectFrom, to: answer.id })
-      if (edge?.ok) await openLabelForEdge(connectFrom, answer.id)
-      else if (edge?.reason) toast(String(edge.reason), true)
-    }
-    await refreshSoon()
-  } else if (answer?.reason) toast(String(answer.reason), true)
-}
-
-// 草稿 → 创建卡片：真实任务只经 Orca 自己的创建卡片诞生，草稿随即退场。
-async function convertDraft(id) {
-  const answer = await ask('node.draftConvert', { id })
-  if (answer?.ok) {
-    toast(view.t('created'))
-    await refreshSoon()
-  } else if (answer?.reason) toast(String(answer.reason), true)
-}
-// 删除草稿：不可撤销，连同连线一并移除（真实任务走 hide，不在此列）。
-async function deleteDraft(id, node) {
-  if (!confirm(view.t('deleteConfirm', node?.name ?? ''))) return
-  const answer = await ask('node.delete', { nodeId: id })
-  if (answer?.ok) await refreshSoon()
-  else if (answer?.reason) toast(String(answer.reason), true)
-}
-
 /** Ask for the edge content right after a wire lands（需求 5：内容必填）. */
 async function openLabelForEdge(from, to) {
   const id = `manual:${from}->${to}`
@@ -579,17 +549,9 @@ window.addEventListener('canvas:context', (event) => {
   buildCtxMenu(event.detail, ctxActions(event.detail))
 })
 
-/** Wire released over blank canvas: the menu offers 在这里创建节点并连线（需求 3）. */
-window.addEventListener('canvas:link-blank', (event) => {
-  const { from, wx, wy, clientX, clientY } = event.detail
-  buildCtxMenu({ node: null, edge: null, wx, wy, clientX, clientY }, { ...ctxActions(event.detail), linkFrom: from })
-})
-
-function ctxActions(detail) {
-  const { wx, wy } = detail
+function ctxActions() {
   return {
     create: (kind, x, y) => openCreate(null, { x, y }, kind),
-    draft: (x, y, connectFrom) => addDraft(x, y, connectFrom),
     autoLayout: () => autoLayout(),
     fit: () => fitView(),
     toggleRouting: async () => {
@@ -618,16 +580,9 @@ function ctxActions(detail) {
       if (!node) return
       openCreate(null, undefined, node.bot ? 'bot' : 'worktree', { name: `${node.name}${view.lang === 'zh' ? ' 副本' : ' copy'}`, purpose: node.purpose ?? node.detail ?? '' })
     },
-    // 克隆空节点: an empty draft beside the source — content-free by design.
-    clone: async (id) => {
-      const p = nodePosOf(id) ?? { x: wx, y: wy }
-      await addDraft(p.x + 240, p.y)
-    },
-    convert: (id) => convertDraft(id),
     remove: async (id) => {
       const node = live.nodes.get(id)
       if (!node) return
-      if (node.draft) return deleteDraft(id, node)
       // A real Orca task is only removed from the canvas view by default（不伪装、不误删）.
       const answer = await ask('node.hide', { nodeId: id, hidden: true })
       if (answer?.ok) {
@@ -752,12 +707,14 @@ window.addEventListener('pointerdown', (event) => {
 })
 
 // 小节点轻交互：选中一个可对话的节点时，其下方浮现「输入+发送」条（状态灯=会话状态）。
+// 有会话的节点直接发消息；有工作区但还没开始会话的节点（有项目没会话）也出条——
+// 首条消息会启动该工作区的第一个会话（worker: agent launch --prompt）。
 function syncNodeBar() {
   const bar = $('nodebar')
   if (!bar) return
   const id = sel.nodes.size === 1 ? [...sel.nodes][0] : null
   const node = id ? live.nodes.get(id) : null
-  if (!node || !node.sessionId || ui.drawer) {
+  if (!node || (!node.sessionId && !node.worktreeId) || ui.drawer) {
     bar.hidden = true
     return
   }
@@ -808,48 +765,12 @@ function sendFromBar() {
   if (!nodeId || !text) return
   input.value = ''
   void ask('node.send', { nodeId, text }).then((answer) => {
-    if (answer?.ok) toast(view.t('chatSent'))
+    if (answer?.ok) toast(answer.started ? view.t('chatStarted') : view.t('chatSent'))
     else if (answer?.reason) toast(String(answer.reason), true)
   })
 }
-// 草稿节点：没有会话 → nodebar 不显示；改在卡下方浮出「转为创建卡片」快捷条。
-function syncDraftBar() {
-  const bar = $('draftbar')
-  if (!bar) return
-  const id = sel.nodes.size === 1 ? [...sel.nodes][0] : null
-  const node = id ? live.nodes.get(id) : null
-  if (!node || !node.draft || ui.drawer) {
-    bar.hidden = true
-    return
-  }
-  bar.hidden = false
-  const p = nodePosOf(node.id)
-  const s = nodeSize(node)
-  const a = worldToScreen(p.x, p.y + s.h)
-  const w = 380
-  bar.style.left = `${Math.max(4, Math.min(window.innerWidth - w - 4, a.x + (s.w * cam.scale) / 2 - w / 2))}px`
-  bar.style.top = `${a.y + 8}px`
-  $('draftbarBadge').textContent = view.t('draftBadge')
-  $('draftbarHint').textContent = view.t('draftbarHint')
-  $('draftbarConvert').textContent = view.t('draftbarConvert')
-  $('draftbarEdit').textContent = view.t('draftbarEdit')
-  $('draftbarDel').textContent = view.t('draftbarDelete')
-  bar.dataset.node = node.id
-}
-window.addEventListener('selection:changed', () => { syncNodeBar(); syncDraftBar() })
-window.addEventListener('canvas:rendered', () => { syncNodeBar(); syncDraftBar() })
-$('draftbarConvert').addEventListener('click', () => {
-  const id = $('draftbar').dataset.node
-  if (id) void convertDraft(id)
-})
-$('draftbarEdit').addEventListener('click', () => {
-  const id = $('draftbar').dataset.node
-  if (id) openNoteEditor(id)
-})
-$('draftbarDel').addEventListener('click', () => {
-  const id = $('draftbar').dataset.node
-  if (id) void deleteDraft(id, live.nodes.get(id))
-})
+window.addEventListener('selection:changed', syncNodeBar)
+window.addEventListener('canvas:rendered', syncNodeBar)
 $('nodebarSend').addEventListener('click', sendFromBar)
 // Enter = 换行（用户要求）；Ctrl+Enter = 发送。
 $('nodebarInput').addEventListener('keydown', (event) => {
