@@ -931,8 +931,8 @@ export async function openModelPicker(node) {
   const selAgent = card.querySelector('#selAgent')
   const selModel = card.querySelector('#selModel')
   const selEffort = card.querySelector('#selEffort')
-  // 原生 <select> 的 <option> 不支持内嵌 SVG/img（浏览器渲染纯文本），
-  // 所以图标放在下拉旁边的 .agent-pick 徽标里，随选中值联动。
+  // 原生 <select> 的 <option> 不支持内嵌 SVG/img（浏览器只渲染纯文本），
+  // 图标放在下拉正下方的独立一行 .agent-pick 里，随选中值联动。
   const agentPick = document.createElement('div')
   agentPick.className = 'agent-pick'
   const setAgentPick = async (agent) => {
@@ -943,8 +943,6 @@ export async function openModelPicker(node) {
     }
     agentPick.innerHTML = uri.startsWith('<svg') ? uri : `<img src="${uri}" alt="">`
   }
-  void setAgentPick(selAgent.value)
-  selAgent.addEventListener('change', () => void setAgentPick(selAgent.value))
   // Only agents that are actually installed can be picked — same rule Orca's own picker uses.
   const installed = await ask('agent.installed', {})
   const agents = installed?.ok && installed.agents.length > 0 ? installed.agents : ['omp']
@@ -956,6 +954,8 @@ export async function openModelPicker(node) {
   }
   selAgent.value = agents.includes(node.agent) ? node.agent : agents[0]
   selAgent.after(agentPick)
+  void setAgentPick(selAgent.value)
+  selAgent.addEventListener('change', () => void setAgentPick(selAgent.value))
   let currentModels = []
   const fillEfforts = () => {
     selEffort.innerHTML = `<option value="">${esc(view.t('effortDefault'))}</option>`

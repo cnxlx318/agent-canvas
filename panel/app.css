@@ -1013,7 +1013,7 @@ details.more[open] > summary::before {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 4px;
+  margin: 2px 0 6px;
   font-size: 13px;
 }
 .agent-pick svg,
