@@ -1474,6 +1474,7 @@ function k(base: string): string {
       const r = await orcaCli(args, 30_000)
       if (!r.ok) return { ok: false, reason: r.message }
       await audit('bot.set', `${node.bot} → ${agent ?? node.agent ?? '默认'} / ${model ?? '默认模型'}${model && effort ? `/${effort}` : ''}`)
+      scheduleRefresh()
       return { ok: true }
     }
     if (!node.worktreeId) return { ok: false, reason: '该节点还没有工作区，无法切换模型' }
@@ -1486,6 +1487,7 @@ function k(base: string): string {
     const r = await orcaCli(args, 60_000)
     if (!r.ok) return { ok: false, reason: r.message }
     await audit('agent.relaunch', `${node.name} → ${agent ?? node.agent ?? '默认'} / ${model ?? '默认模型'}${model && effort ? `/${effort}` : ''}`)
+    scheduleRefresh()
     return { ok: true }
   })
 
