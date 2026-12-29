@@ -839,18 +839,19 @@ kbd {
   box-shadow: 0 8px 26px rgb(0 0 0 / 50%);
 }
 .nodebar.nodebar-big {
-  position: fixed;
-  inset: 5vh 8vw;
+  /* 相对画布(stage)居中，而不是整个窗口——fixed 会把左侧栏/顶栏也算进去，看起来偏。 */
+  position: absolute;
+  inset: 5%;
   z-index: 60;
   border-radius: 12px;
   padding: 20px 24px;
   box-shadow: 0 12px 40px rgb(0 0 0 / 55%);
 }
 .nodebar.nodebar-big textarea {
-  /* 全屏面板内容高 90vh - padding(40)；给首行(34)+按钮行(36)+两条 gap(24) 留足余量，
+  /* 面板高度由 inset 定死(画布的 90%)；给首行+按钮行+间距留 ~110px，
      textarea 占剩余高度并内部滚动，保证按钮行不会顶出面板。 */
-  min-height: calc(90vh - 160px);
-  max-height: calc(90vh - 160px);
+  min-height: calc(100% - 110px);
+  max-height: calc(100% - 110px);
 }
 .nodebar textarea {
   flex: 1 1 100%;
