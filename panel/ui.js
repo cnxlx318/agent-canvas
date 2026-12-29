@@ -695,6 +695,13 @@ export function chatSection(node) {
   fullBtn.className = 'ghost tiny'
   fullBtn.textContent = view.t('chatFullscreen')
   fullBtn.title = view.t('chatFullscreenHint')
+  fullBtn.setAttribute('aria-label', view.t('chatFullscreen'))
+  fullBtn.addEventListener('click', () => {
+    sect.classList.toggle('chat-big')
+    const on = sect.classList.contains('chat-big')
+    fullBtn.textContent = on ? view.t('chatFullscreenExit') : view.t('chatFullscreen')
+    fullBtn.setAttribute('aria-label', on ? view.t('chatFullscreenExit') : view.t('chatFullscreen'))
+  })
   head.append(fullBtn)
 
   // 上下文/长度条：消息数与 token 数（宿主只给计数，不给额度，已确认的边界）。
@@ -859,10 +866,6 @@ export function chatSection(node) {
   })
 
   fontBtn.addEventListener('click', () => void fontPicker(stream))
-  fullBtn.addEventListener('click', () => {
-    sect.classList.toggle('chat-big')
-    fullBtn.textContent = sect.classList.contains('chat-big') ? view.t('chatFullscreenExit') : view.t('chatFullscreen')
-  })
 
   sect.append(head, usage, badges, stream, input, row, file, pathBox)
   void load()
