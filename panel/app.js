@@ -1,9 +1,9 @@
 // 入口：接线 Orca 帧事件、数据流、工具栏、键盘快捷键与全屏。
 /* global orca */
 'use strict'
-import { ask, cam, live, nodeSize, persistEdits, persistView, pushHistory, redo, sel, STATES, ui, undo, view, toast, clearCssCache } from './state.js'
+import { ask, board, cam, live, nodeSize, persistEdits, persistView, pushHistory, redo, sel, STATES, ui, undo, view, toast, clearCssCache } from './state.js'
 import { centerOn, computeBounds, draw, fitView, nodePosOf, resize, worldToScreen } from './render.js'
-import { applyI18n, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, promptEdgeLabel, renderGroups, renderInbox, renderTemplates } from './ui.js'
+import { applyI18n, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, promptEdgeLabel, readAsBase64, renderGroups, renderInbox, renderTemplates } from './ui.js'
 
 const $ = (id) => document.getElementById(id)
 const app = $('app')
@@ -18,6 +18,13 @@ reduceMotion.addEventListener('change', (e) => {
 // ---------- data flow ----------
 function ingest(payload) {
   if (!payload) return
+  if (payload.boardId && payload.boardId !== board.id) {
+    // The worker answered for another board (a template switch landed first): adopt it and
+    // re-read, so this frame never mixes two boards' nodes.
+    board.id = payload.boardId
+    void refresh()
+    return
+  }
   const snapshot = payload.snapshot
   const nextOrder = []
   const seen = new Set()
@@ -155,7 +162,7 @@ window.__canvasReloadTemplates = loadTemplates
 window.__canvasRefresh = () => refresh()
 
 async function refresh() {
-  const payload = await ask('canvas.state', {})
+  const payload = await ask('canvas.state', { boardId: board.id })
   if (payload) ingest(payload)
 }
 
@@ -231,7 +238,7 @@ applyPageMode()
 $('btnPage').addEventListener('click', async () => {
   $('btnPage').disabled = true
   try {
-    const r = await ask('canvas.openBoard', {})
+    const r = await ask('canvas.openBoard', { boardId: board.id })
     if (r && r.ok === false) toast(String(r.reason ?? ''), true)
   } finally {
     $('btnPage').disabled = false
@@ -723,7 +730,7 @@ function ctxActions(detail) {
 }
 
 async function refreshSoon() {
-  const payload = await ask('canvas.state', {})
+  const payload = await ask('canvas.state', { boardId: board.id })
   if (payload) ingest(payload)
 }
 
@@ -786,6 +793,22 @@ $('nodebarInput').addEventListener('keydown', (event) => {
 $('nodebarOpen').addEventListener('click', () => {
   const nodeId = $('nodebarInput').dataset.node
   if (nodeId) openDrawer(nodeId)
+})
+$('nodebarAttach').addEventListener('click', () => {
+  $('nodebarFile').value = ''
+  $('nodebarFile').click()
+})
+$('nodebarFile').addEventListener('change', async () => {
+  const nodeId = $('nodebarInput').dataset.node
+  const picked = $('nodebarFile').files?.[0]
+  if (!nodeId || !picked) return
+  const data = await readAsBase64(picked)
+  const answer = await ask('node.attach', { nodeId, name: picked.name, data, text: $('nodebarInput').value.trim() })
+  $('nodebarFile').value = ''
+  if (answer?.ok) {
+    $('nodebarInput').value = ''
+    toast(`${view.t('chatAttach')} ✓ ${answer.path ?? ''}`)
+  } else if (answer?.reason) toast(String(answer.reason), true)
 })
 window.addEventListener('node:open', (event) => {
   openDrawer(event.detail)
@@ -861,10 +884,26 @@ async function checkUpdate(force = false) {
   $('updateBar').hidden = false
 }
 
+/** Read this frame's boardId from the .agentcanvas file content. The editor frame cannot see
+ *  its own file path, so the id rides in the file itself; no document means the sidebar panel,
+ *  which is always the main board. */
+async function readBoardId() {
+  if (!orca.document) return
+  try {
+    const doc = await orca.document.get()
+    if (doc?.content?.kind !== 'text') return
+    const parsed = JSON.parse(doc.content.text)
+    if (typeof parsed?.boardId === 'string' && parsed.boardId) board.id = parsed.boardId
+  } catch {
+    /* a non-JSON .agentcanvas file: fall back to the main board */
+  }
+}
+
 // ---------- boot ----------
 async function boot() {
   if (ui.booted) return
   ui.booted = true
+  await readBoardId()
   if (typeof orca?.locale === 'string' && orca.locale) {
     view.lang = orca.locale.toLowerCase().startsWith('zh') ? 'zh' : 'en'
   }

@@ -2,7 +2,7 @@
 // 所有写操作都转发给 worker → Orca 原生能力；这里不保存任何业务数据（doc §0.5）。
 /* global orca */
 'use strict'
-import { ask, cam, live, sel, STATES, toast, ui, view, pushHistory, persistEdits, nodeSize } from './state.js'
+import { ask, board, cam, live, sel, STATES, toast, ui, view, pushHistory, persistEdits, nodeSize } from './state.js'
 import { draw, flyTo, toggleExpand } from './render.js'
 
 const $ = (id) => document.getElementById(id)
@@ -232,15 +232,30 @@ export function renderTemplates() {
       e.dataTransfer.setData('text/template-id', template.id)
       e.dataTransfer.effectAllowed = 'copy'
     })
-    card.addEventListener('click', () => openCreate(template))
+    card.addEventListener('click', () => void useTemplate(template))
     card.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault()
-        openCreate(template)
+        void useTemplate(template)
       }
     })
     box.append(card)
   }
+}
+
+/** Each template is its own isolated canvas: switch to its board file (friendly-named, so the
+ *  tab title reads 模板-<名>), then open the create form for it. */
+async function useTemplate(template) {
+  const boardId = `tpl-${template.id}`
+  const fileName = `模板-${template.name.replace(/[\\/:*?"<>|]/g, '-')}.agentcanvas`
+  const r = await ask('canvas.openBoard', { fileName, boardId })
+  if (r && r.ok === false) {
+    toast(String(r.reason ?? ''), true)
+    return
+  }
+  board.id = boardId
+  await window.__canvasRefresh?.()
+  openCreate(template)
 }
 
 /** Create/edit a preset template; user templates carry the checklist that later drives the
@@ -387,6 +402,44 @@ export function openDrawer(nodeId) {
   }
   drawer.append(dl)
 
+  // 核心操作放前面（傻瓜式：常用四步不用滚动），低频功能收进「更多」折叠区。
+  const btns = document.createElement('div')
+  btns.className = 'btns'
+  const action = (label, cls, fn, disabled) => {
+    const b = document.createElement('button')
+    b.className = cls
+    b.textContent = label
+    b.disabled = Boolean(disabled)
+    b.addEventListener('click', fn)
+    btns.append(b)
+    return b
+  }
+  action(view.t('openWorkspace'), 'primary', async () => {
+    const answer = await ask('node.focus', { nodeId: node.id })
+    if (answer && !answer.ok && answer.reason) toast(String(answer.reason), true)
+  })
+  action(view.t('rerun'), 'ghost', async () => {
+    const answer = await ask('node.rerun', { nodeId: node.id, mode: 'self' })
+    if (answer?.reason) toast(String(answer.reason), answer.ok ? false : true)
+  })
+  action(view.t('rerunDown'), 'ghost', async () => {
+    const answer = await ask('node.rerun', { nodeId: node.id, mode: 'downstream' })
+    if (answer?.reason) toast(String(answer.reason), answer.ok ? false : true)
+  })
+  action(view.t('addLink'), 'ghost', () => {
+    ui.linkFrom = node.id
+    toast('从节点右侧端口拖出连线到目标节点')
+    closeDrawer()
+  })
+  drawer.append(btns)
+
+  const more = document.createElement('details')
+  more.className = 'more'
+  const moreSum = document.createElement('summary')
+  moreSum.textContent = view.t('more')
+  more.append(moreSum)
+  drawer.append(more)
+
   if (node.links?.length) {
     const sect = document.createElement('div')
     sect.className = 'sect'
@@ -398,7 +451,7 @@ export function openDrawer(nodeId) {
       list.append(li)
     }
     sect.append(list)
-    drawer.append(sect)
+    more.append(sect)
   }
 
   // steps checklist for pending create cards (doc P1-9)
@@ -422,7 +475,7 @@ export function openDrawer(nodeId) {
       })
       sect.append(list)
     }
-    drawer.append(sect)
+    more.append(sect)
   }
 
   // 节点内容（需求 4/5）：编辑后写回，展开时居中显示在节点上。
@@ -450,7 +503,7 @@ export function openDrawer(nodeId) {
       } else if (answer?.reason) toast(String(answer.reason), true)
     })
     sect.append(area, saveBtn)
-    drawer.append(sect)
+    more.append(sect)
   }
 
   // 执行清单（需求 4，选择 C）：勾选数就是进度条，全部勾完 100%。
@@ -505,7 +558,7 @@ export function openDrawer(nodeId) {
     })
     row.append(input, addBtn)
     sect.append(list, row)
-    drawer.append(sect)
+    more.append(sect)
   }
 
   // duty / memory editing with diff preview (doc P1-10)
@@ -523,7 +576,7 @@ export function openDrawer(nodeId) {
       row.append(label)
       sect.append(row)
     }
-    drawer.append(sect)
+    more.append(sect)
   }
 
   // 交互页签：画布里直接和这个 Agent 对话（发送/追加指示/读回复/上下文条/附件）。
@@ -550,40 +603,22 @@ export function openDrawer(nodeId) {
     }
     reload.addEventListener('click', load)
     sect.append(headLog, pre)
-    drawer.append(sect)
+    more.append(sect)
     void load()
   }
 
-  // actions
-  const btns = document.createElement('div')
-  btns.className = 'btns'
-  const action = (label, cls, fn, disabled) => {
+  // 更多区里的低频操作：保存分组 / 导出 / 触发器。
+  const extraBtns = document.createElement('div')
+  extraBtns.className = 'btns'
+  const extra = (label, cls, fn) => {
     const b = document.createElement('button')
     b.className = cls
     b.textContent = label
-    b.disabled = Boolean(disabled)
     b.addEventListener('click', fn)
-    btns.append(b)
+    extraBtns.append(b)
     return b
   }
-  action(view.t('openWorkspace'), 'primary', async () => {
-    const answer = await ask('node.focus', { nodeId: node.id })
-    if (answer && !answer.ok && answer.reason) toast(String(answer.reason), true)
-  })
-  action(view.t('rerun'), 'ghost', async () => {
-    const answer = await ask('node.rerun', { nodeId: node.id, mode: 'self' })
-    if (answer?.reason) toast(String(answer.reason), answer.ok ? false : true)
-  })
-  action(view.t('rerunDown'), 'ghost', async () => {
-    const answer = await ask('node.rerun', { nodeId: node.id, mode: 'downstream' })
-    if (answer?.reason) toast(String(answer.reason), answer.ok ? false : true)
-  })
-  action(view.t('addLink'), 'ghost', () => {
-    ui.linkFrom = node.id
-    toast('从节点右侧端口拖出连线到目标节点')
-    closeDrawer()
-  })
-  action(view.t('saveGroup'), 'ghost', async () => {
+  extra(view.t('saveGroup'), 'ghost', async () => {
     const members = sel.nodes.has(node.id) && sel.nodes.size > 1 ? [...sel.nodes] : [node.id]
     const name = prompt(`${view.t('saveGroup')}:`, node.name)
     if (!name) return
@@ -596,7 +631,7 @@ export function openDrawer(nodeId) {
       toast(view.t('groupSaved'))
     }
   })
-  action(view.t('exportGroup'), 'ghost', async () => {
+  extra(view.t('exportGroup'), 'ghost', async () => {
     const members = sel.nodes.has(node.id) && sel.nodes.size > 1 ? [...sel.nodes] : [node.id]
     const nodes = members.map((id) => live.nodes.get(id)).filter(Boolean)
     const edges = live.edges
@@ -633,8 +668,7 @@ export function openDrawer(nodeId) {
     else if (answer?.reason) toast(String(answer.reason), true)
   })
   trig.append(input, setBtn, clrBtn)
-  btns.append(trig)
-  drawer.append(btns)
+  more.append(extraBtns)
 }
 
 /** The chat tab: transcript stream + input (Enter 发送 / Ctrl+Enter 追加指示) + attachment
@@ -791,7 +825,7 @@ export function chatSection(node) {
 }
 
 /** FileReader → base64 without the data: prefix (the worker decodes it back to bytes). */
-function readAsBase64(file) {
+export function readAsBase64(file) {
   return new Promise((resolve, reject) => {
     const fr = new FileReader()
     fr.onload = () => resolve(String(fr.result).split(',')[1] ?? '')

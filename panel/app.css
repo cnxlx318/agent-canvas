@@ -773,22 +773,28 @@ kbd {
   display: inline-flex;
 }
 
-/* ---------- 小节点快捷输入条（选中可对话节点时浮在卡下方） ---------- */
+/* ---------- 小节点快捷输入条（Orca 官方输入框样式，浮在卡下方） ---------- */
 .nodebar {
   position: absolute;
   z-index: 30;
   display: flex;
-  gap: 4px;
+  gap: 8px;
   align-items: center;
-  padding: 4px 6px;
+  padding: 8px 12px;
   background: var(--orca-card);
   border: 1px solid var(--orca-border);
-  border-radius: 8px;
-  box-shadow: 0 4px 14px rgb(0 0 0 / 35%);
+  border-radius: 14px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 45%);
 }
 .nodebar input {
   flex: 1;
   min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--orca-card-foreground);
+  font: inherit;
+  font-size: 14px;
 }
 .nodebar-dot {
   width: 9px;
@@ -796,6 +802,55 @@ kbd {
   border-radius: 50%;
   flex: none;
   background: var(--state-idle);
+}
+.nodebar-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--orca-border);
+  background: transparent;
+  color: var(--orca-muted-foreground);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.nodebar-icon:hover {
+  color: var(--orca-card-foreground);
+  border-color: var(--orca-primary);
+}
+.nodebar-send {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: none;
+  background: var(--orca-primary);
+  color: #fff;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+}
+.nodebar-send:hover {
+  filter: brightness(1.1);
+}
+
+/* ---------- 抽屉「更多」折叠区 ---------- */
+details.more > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--orca-muted-foreground);
+  padding: 6px 0;
+  list-style: none;
+}
+details.more > summary::before {
+  content: '▸ ';
+}
+details.more[open] > summary::before {
+  content: '▾ ';
 }
 
 /* ---------- 抽屉「交互」页签 ---------- */

@@ -4,8 +4,9 @@ import type { AuditEntry, CanvasEdge, CanvasFrame, CanvasGroup, CanvasStatePaylo
 
 declare module 'orca' {
   interface PluginRequests {
-    /** Full canvas scene: nodes, edges, todos, hosts + persisted layout/groups. */
-    'canvas.state': { output: CanvasStatePayload }
+    /** Full canvas scene: nodes, edges, todos, hosts + persisted layout/groups. `boardId` selects
+     *  which isolated board to serve (one per template); the panel reads it back from the file. */
+    'canvas.state': { input: { boardId?: string }; output: CanvasStatePayload }
     /** Persist node positions (debounced by the panel); `members` is the panel's geometric
      *  frame membership, kept so the worker's menus/broadcasts know what sits in each box. */
     'canvas.layout': { input: { layout: LayoutMap; members?: Record<string, string[]> }; output: { ok: true } }
@@ -35,8 +36,9 @@ declare module 'orca' {
      */
     'canvas.chrome': { input: { hide: boolean }; output: { ok: boolean; reason?: string } }
     /** Open (creating it if needed) a `.agentcanvas` board file in Orca's editor area: the
-     *  full-page canvas. */
-    'canvas.openBoard': { input: Record<string, never>; output: { ok: boolean; path?: string; created?: boolean; reason?: string } }
+     *  full-page canvas. `boardId` names the isolated board (one per template); the file's
+     *  content carries the same id so the editor frame reads it back through orca.document. */
+    'canvas.openBoard': { input: { fileName?: string; boardId?: string }; output: { ok: boolean; path?: string; created?: boolean; reason?: string } }
     /** Save a manual dependency edge; the worker re-validates direction and cycles. */
     'canvas.edgeAdd': { input: { from: string; to: string; label?: string }; output: { ok: boolean; reason?: string } }
     'canvas.edgeDelete': { input: { id: string }; output: { ok: boolean } }

@@ -1,6 +1,7 @@
 {
   "kind": "orca-agent-canvas-board",
   "version": 1,
+  "boardId": "main",
   "layout": {},
   "views": {},
   "edges": [],

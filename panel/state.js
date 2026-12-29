@@ -57,6 +57,7 @@ const STRINGS = {
     deleteLink: '删除连线',
     saveGroup: '存为流程分组',
     exportGroup: '导出流程',
+    more: '更多',
     importFlow: '导入流程',
     trigger: '定时触发',
     triggerClear: '清除定时',
@@ -253,6 +254,7 @@ const STRINGS = {
     deleteLink: 'Delete edge',
     saveGroup: 'Save as flow',
     exportGroup: 'Export flow',
+    more: 'More',
     importFlow: 'Import flow',
     trigger: 'Schedule',
     triggerClear: 'Clear schedule',
@@ -478,6 +480,10 @@ export const cam = { x: 0, y: 0, scale: 1 }
 export const sel = { nodes: new Set(), edges: new Set(), todos: new Set() }
 export const ui = { drawer: null, modal: null, linkFrom: null, pointer: { x: 0, y: 0 }, dragging: false, booted: false, reduceMotion: false, viewDirty: new Set(), frameDrag: null, frameHover: null, snapFrame: null }
 
+/** This frame's board: read from the .agentcanvas file content by the editor frame (each
+ *  template is its own isolated board), 'main' when there is no document (sidebar panel). */
+export const board = { id: 'main' }
+
 let framesTimer
 /** Persist 项目/群聊 boxes plus the panel's geometric membership, debounced like layout edits. */
 export function persistFrames() {
@@ -505,9 +511,13 @@ export function persistView(nodeId, patch) {
 }
 
 // ---- worker round-trips ----
+/** Requests that already carry a boardId of their own (the board switch itself). */
+const SELF_BOARD = new Set(['canvas.openBoard'])
+
 export async function ask(name, input) {
+  const payload = input && !SELF_BOARD.has(name) ? { ...input, boardId: board.id } : input
   try {
-    return await orca.plugin.request(name, input)
+    return await orca.plugin.request(name, payload)
   } catch (error) {
     const code = error && error.code ? error.code : 'action_failed'
     toast(`${name} 失败：${code}${error.message ? ` — ${error.message}` : ''}`, true)

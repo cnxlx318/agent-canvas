@@ -17,6 +17,9 @@ export type CanvasTodo = {
 export type CanvasNode = {
   id: string // worktreeId, "bot:<name>", or "offer:<key>" for a pending create card
   name: string
+  /** The template this node was created from, when it came from one. Template boards filter
+   *  their nodes by this, so each template shows only what it made. */
+  template?: string | null
   purpose?: string // specialty / SOUL.md first paragraph / task spec
   host: string // hostId, e.g. local, ssh:…, runtime:…
   hostConnected: boolean
@@ -147,6 +150,8 @@ export type Snapshot = {
 
 export type CanvasStatePayload = {
   snapshot: Snapshot
+  /** The board this payload belongs to; the panel adopts it and re-filters its node set. */
+  boardId: string
   groups: CanvasGroup[]
   /** Persisted node positions; the panel keeps its own drag state on top of these. */
   layout: LayoutMap

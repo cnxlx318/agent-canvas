@@ -59,6 +59,9 @@ export type SceneInput = {
   gateNodeIds: Record<string, string>
   customEdges: CanvasEdge[]
   customGroups: CanvasGroup[]
+  /** node id → template id, recorded by the worker when a node was created from a template.
+   *  Template boards keep only their own nodes (each template is its own canvas). */
+  nodeTemplates?: Record<string, string>
   warnings?: string[]
 }
 
@@ -126,6 +129,7 @@ export function buildScene(input: SceneInput): Snapshot {
     const node: CanvasNode = {
       id: wt.worktreeId,
       name: wt.displayName || wt.bot || wt.repo || wt.worktreeId,
+      template: input.nodeTemplates?.[wt.worktreeId] ?? null,
       purpose: firstLine(wt.comment),
       host: wt.hostId ?? 'local',
       hostConnected: connected,
@@ -159,6 +163,7 @@ export function buildScene(input: SceneInput): Snapshot {
     const node: CanvasNode = {
       id,
       name: bot.name,
+      template: input.nodeTemplates?.[id] ?? null,
       purpose: firstLine(bot.specialty),
       host: 'local',
       hostConnected: true,

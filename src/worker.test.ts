@@ -68,8 +68,8 @@ function fixture() {
   }
 }
 
-async function state(worker: Awaited<ReturnType<typeof mountWorker>>): Promise<CanvasStatePayload> {
-  return (await worker.request('canvas.state')) as CanvasStatePayload
+async function state(worker: Awaited<ReturnType<typeof mountWorker>>, boardId?: string): Promise<CanvasStatePayload> {
+  return (await worker.request('canvas.state', boardId ? { boardId } : undefined)) as CanvasStatePayload
 }
 
 test('worktrees become nodes with parent edges, offline marks, and a blocked todo', async () => {
@@ -449,22 +449,54 @@ test('the full-page entry writes the board file into the workspace and opens it'
     const r = await worker.request('canvas.openBoard', {})
     assert.equal(r.ok, true)
     assert.equal(r.created, true, 'a fresh workspace gets its own entry file')
-    // The file must be valid for the custom editor: same shape as the packaged template.
-    const written = JSON.parse(readFileSync(join(dir, 'canvas.agentcanvas'), 'utf8'))
-    const template = JSON.parse(readFileSync(new URL('../templates/empty.agentcanvas', import.meta.url), 'utf8'))
-    assert.deepEqual(written, template, 'the entry file matches templates/empty.agentcanvas')
+    // The file must be valid for the custom editor: it carries the boardId the frame reads.
+    const written = JSON.parse(readFileSync(join(dir, '无限画布.agentcanvas'), 'utf8'))
+    assert.equal(written.kind, 'orca-agent-canvas-board')
+    assert.equal(written.boardId, 'main', 'the entry file carries its boardId so the frame can read it')
     // Orca only accepts a path relative to and inside the workspace (absolute paths are refused),
-    // so the workspace-root filename is what has to be sent.
+    // so the workspace-root filename is what has to be sent. The friendly name doubles as the tab title.
     const opened = worker.host.callsOf('editor.open') as { workspaceId: string; path: string }[]
     assert.equal(opened.length, 1)
     assert.equal(opened[0]?.workspaceId, 'wt-1')
-    assert.equal(opened[0]?.path, 'canvas.agentcanvas')
+    assert.equal(opened[0]?.path, '无限画布.agentcanvas')
 
     // Second press reuses the file: the canvas data lives in storage, not this file.
     const again = await worker.request('canvas.openBoard', {})
     assert.equal(again.ok, true)
     assert.equal(again.created, false, 'the entry file is not rewritten on every press')
     assert.equal((worker.host.callsOf('editor.open') as unknown[]).length, 2)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a template board is its own isolated canvas: only its own nodes show', async () => {
+  fixture()
+  const dir = mkdtempSync(join(tmpdir(), 'canvas-tpl-'))
+  try {
+    const worker = await mountWorker(main, {
+      host: mockHost({
+        // The node→template registry is global: this one claims wt-1 for tpl-pr-review.
+        storage: { layout: {}, edges: [], groups: [], offers: [], audit: [], flows: [], nodeTemplates: { 'wt-1': 'tpl-pr-review' } },
+        results: { ...workspacesAt(dir), 'editor.open': { opened: true } },
+      }),
+    })
+    // Switch to a template board: a friendly-named file carrying its boardId.
+    const opened = await worker.request('canvas.openBoard', { fileName: '模板-代码审查.agentcanvas', boardId: 'tpl-pr-review' })
+    assert.equal(opened.ok, true)
+    assert.equal(opened.created, true)
+    const tplPayload = await state(worker, 'tpl-pr-review')
+    assert.equal(tplPayload.boardId, 'tpl-pr-review')
+    assert.deepEqual(tplPayload.layout, {}, 'a fresh template board starts empty')
+    // This template board shows only the nodes it created (wt-1 here); the main board shows all.
+    const tplNodes = await state(worker, 'tpl-pr-review')
+    assert.deepEqual(tplNodes.snapshot.nodes.map((n) => n.id), ['wt-1'], 'a template board shows only its own nodes')
+    const mainPayload = await state(worker, 'main')
+    assert.ok(mainPayload.snapshot.nodes.some((n) => n.name === '审查员'), 'the main board shows all nodes')
+    // The friendly template file carries its boardId.
+    const tplFile = JSON.parse(readFileSync(join(dir, '模板-代码审查.agentcanvas'), 'utf8'))
+    assert.equal(tplFile.boardId, 'tpl-pr-review')
     await worker.deactivate()
   } finally {
     rmSync(dir, { recursive: true, force: true })

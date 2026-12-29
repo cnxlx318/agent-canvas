@@ -28,11 +28,22 @@ const K_USER_TPLS = 'userTemplates'
 const K_ROUTING = 'routing'
 /** 项目/群聊 big boxes (ComfyUI-style group frame): name, rect, kind, bound project. */
 const K_FRAMES = 'frames'
-/** Board file the full-page canvas opens: same shape as `templates/empty.agentcanvas` (asserted
- *  by a test). It only opens the editor tab — layout/edges still live in this worker's storage. */
-const BOARD_FILE_TEXT = '{\n  "kind": "orca-agent-canvas-board",\n  "version": 1,\n  "layout": {},\n  "views": {},\n  "edges": [],\n  "groups": []\n}\n'
+/** Board file the full-page canvas opens. It is only the entry: layout/edges live in this
+ *  worker's storage, keyed by `boardId`. The filename doubles as the tab title (Orca shows the
+ *  file name on the editor tab), so boards are named friendly: 无限画布.agentcanvas,
+ *  模板-代码审查.agentcanvas, … */
 const BOARD_EXT = '.agentcanvas'
-const BOARD_NAME = 'canvas.agentcanvas'
+const BOARD_NAME = `无限画布${BOARD_EXT}`
+const MAIN_BOARD_ID = 'main'
+/** Storage key of the boardId → fileName registry (shared across worker sessions). */
+const K_BOARDS = 'boards'
+/** Storage key of the node id → template id registry, for template-board node filtering. */
+const K_NODE_TEMPLATES = 'nodeTemplates'
+/** Board file content: the boardId rides in the file itself so the editor frame (which cannot
+ *  see its own file path) can read it back through orca.document and ask for its own board. */
+function boardFileText(boardId: string): string {
+  return JSON.stringify({ kind: 'orca-agent-canvas-board', version: 1, boardId }) + '\n'
+}
 
 // Templates (doc §3): preset bot roles. Drop-in prefills the create form and carries a
 // checklist the person ticks as work proceeds — never a fake progress bar (doc §9).
@@ -180,28 +191,28 @@ function errorMessage(error: unknown): string {
   return String(error)
 }
 
-async function loadLayout(orca: OrcaWorkerApi): Promise<LayoutMap> {
-  const v = await orca.storage.get(K_LAYOUT)
+async function loadLayout(orca: OrcaWorkerApi, key: string): Promise<LayoutMap> {
+  const v = await orca.storage.get(key)
   return v && typeof v === 'object' ? (v as LayoutMap) : {}
 }
-async function loadCustomEdges(orca: OrcaWorkerApi): Promise<CanvasEdge[]> {
-  const v = await orca.storage.get(K_EDGES)
+async function loadCustomEdges(orca: OrcaWorkerApi, key: string): Promise<CanvasEdge[]> {
+  const v = await orca.storage.get(key)
   return Array.isArray(v) ? (v as CanvasEdge[]) : []
 }
-async function loadGroups(orca: OrcaWorkerApi): Promise<CanvasGroup[]> {
-  const v = await orca.storage.get(K_GROUPS)
+async function loadGroups(orca: OrcaWorkerApi, key: string): Promise<CanvasGroup[]> {
+  const v = await orca.storage.get(key)
   return Array.isArray(v) ? (v as CanvasGroup[]) : []
 }
-async function loadOffers(orca: OrcaWorkerApi): Promise<OfferRow[]> {
-  const v = await orca.storage.get(K_OFFERS)
+async function loadOffers(orca: OrcaWorkerApi, key: string): Promise<OfferRow[]> {
+  const v = await orca.storage.get(key)
   return Array.isArray(v) ? (v as OfferRow[]) : []
 }
-async function loadAudit(orca: OrcaWorkerApi): Promise<AuditEntry[]> {
-  const v = await orca.storage.get(K_AUDIT)
+async function loadAudit(orca: OrcaWorkerApi, key: string): Promise<AuditEntry[]> {
+  const v = await orca.storage.get(key)
   return Array.isArray(v) ? (v as AuditEntry[]) : []
 }
-async function loadFlows(orca: OrcaWorkerApi): Promise<CanvasTemplate[]> {
-  const v = await orca.storage.get(K_FLOWS)
+async function loadFlows(orca: OrcaWorkerApi, key: string): Promise<CanvasTemplate[]> {
+  const v = await orca.storage.get(key)
   return Array.isArray(v) ? (v as CanvasTemplate[]) : []
 }
 async function loadRecord<T>(orca: OrcaWorkerApi, key: string): Promise<Record<string, T>> {
@@ -272,32 +283,47 @@ export default function activate(orca: OrcaWorkerApi): void {
     loaded: false,
     /** Create-form options are cached once fetched (doc P1-8 fills the same fields as Orca). */
     createMeta: null as CreateMeta | null,
+    /** The board this worker session is serving: every canvas.state/layout/... call names it,
+     *  so each `.agentcanvas` file shows only its own nodes (template boards are isolated). */
+    boardId: MAIN_BOARD_ID,
+    /** boardId → file name, shared through storage so a template board reopens its own file. */
+    boards: {} as Record<string, string>,
+    /** node id → template id, so a template board shows only the nodes it created. */
+    nodeTemplates: {} as Record<string, string>,
   }
 
   async function audit(action: string, detail: string): Promise<void> {
     store.audit.unshift({ at: Date.now(), action, detail })
     store.audit = store.audit.slice(0, 200)
-    await orca.storage.set(K_AUDIT, jsonSafe(store.audit))
+    await orca.storage.set(k(K_AUDIT), jsonSafe(store.audit))
+  }
+
+  /** Namespaced storage key: the main board keeps the old flat key (old installs read them back),
+ *  every template board gets its own so its nodes never leak into another board's canvas. */
+function k(base: string): string {
+    return store.boardId === MAIN_BOARD_ID ? base : `${store.boardId}:${base}`
   }
 
   async function ensureLoaded(): Promise<void> {
-    if (store.loaded) return
-    store.layout = await loadLayout(orca)
-    store.edges = await loadCustomEdges(orca)
-    store.groups = await loadGroups(orca)
-    store.offers = await loadOffers(orca)
-    store.flows = await loadFlows(orca)
-    store.audit = await loadAudit(orca)
-    store.views = await loadRecord<NodeView>(orca, K_VIEWS)
-    store.notes = await loadRecord<string>(orca, K_NOTES)
-    store.stepLists = await loadRecord<StepItem[]>(orca, K_STEPS)
-    store.drafts = await loadArray<DraftRow>(orca, K_DRAFTS)
-    store.hidden = await loadArray<string>(orca, K_HIDDEN)
-    store.userTpls = await loadArray<UserTemplate>(orca, K_USER_TPLS)
-    const routing = await orca.storage.get(K_ROUTING)
+    store.layout = await loadLayout(orca, k(K_LAYOUT))
+    store.edges = await loadCustomEdges(orca, k(K_EDGES))
+    store.groups = await loadGroups(orca, k(K_GROUPS))
+    store.offers = await loadOffers(orca, k(K_OFFERS))
+    store.flows = await loadFlows(orca, k(K_FLOWS))
+    store.audit = await loadAudit(orca, k(K_AUDIT))
+    store.views = await loadRecord<NodeView>(orca, k(K_VIEWS))
+    store.notes = await loadRecord<string>(orca, k(K_NOTES))
+    store.stepLists = await loadRecord<StepItem[]>(orca, k(K_STEPS))
+    store.drafts = await loadArray<DraftRow>(orca, k(K_DRAFTS))
+    store.hidden = await loadArray<string>(orca, k(K_HIDDEN))
+    store.userTpls = await loadArray<UserTemplate>(orca, k(K_USER_TPLS))
+    const routing = await orca.storage.get(k(K_ROUTING))
     store.routing = routing === 'bezier' ? 'bezier' : 'pcb'
-    store.frames = await loadArray<CanvasFrame>(orca, K_FRAMES)
-    store.loaded = true
+    store.frames = await loadArray<CanvasFrame>(orca, k(K_FRAMES))
+    const boards = await orca.storage.get(K_BOARDS)
+    store.boards = boards && typeof boards === 'object' && !Array.isArray(boards) ? (boards as Record<string, string>) : {}
+    const nt = await orca.storage.get(K_NODE_TEMPLATES)
+    store.nodeTemplates = nt && typeof nt === 'object' && !Array.isArray(nt) ? (nt as Record<string, string>) : {}
   }
 
   async function build(): Promise<CanvasStatePayload> {
@@ -351,6 +377,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       gateNodeIds,
       customEdges: store.edges,
       customGroups: store.groups,
+      nodeTemplates: store.nodeTemplates,
       warnings,
     })
 
@@ -462,7 +489,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           if (spot) {
             // The next node re-reads store.layout, so the filled cell counts as taken.
             store.layout[node.id] = spot
-            void orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
+            void orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
           }
         }
       }
@@ -474,11 +501,17 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (store.stepLists[node.id]?.length) node.steps = store.stepLists[node.id]
     }
     snapshot.nodes = snapshot.nodes.filter((n) => !hidden.has(n.id))
+    // Each template board shows only the nodes it created: a node whose template matches this
+    // board's id stays; everything else is hidden here (it lives on the main board).
+    if (store.boardId !== MAIN_BOARD_ID) {
+      snapshot.nodes = snapshot.nodes.filter((n) => n.template === store.boardId)
+    }
     const liveIds = new Set(snapshot.nodes.map((n) => n.id))
     snapshot.edges = snapshot.edges.filter((e) => liveIds.has(e.from) && liveIds.has(e.to))
 
     return jsonSafe({
       snapshot,
+      boardId: store.boardId,
       groups: store.groups,
       layout: store.layout,
       audit: store.audit,
@@ -525,7 +558,7 @@ export default function activate(orca: OrcaWorkerApi): void {
    *  of these files in Orca's editor area IS the full-page canvas — Orca's own feature, no
    *  patched host. The file is only the entry: nodes/layout/edges keep living in this worker's
    *  storage, so the sidebar panel and the tab show the same board. */
-  async function openBoardFile(): Promise<{ ok: boolean; path?: string; created?: boolean; reason?: string }> {
+  async function openBoardFile(boardId = MAIN_BOARD_ID, fileName?: string): Promise<{ ok: boolean; path?: string; created?: boolean; reason?: string }> {
     // A workspace has to host the file: `editor.open` opens a workspace file, and it wants the
     // focused one. `readContext` gives only the id, so the folder comes from `workspace.list`.
     const list = await orca.host.call('workspace.list').catch(() => null)
@@ -538,20 +571,23 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, reason: '还没有打开的工作区：先在 Orca 里打开一个项目，再试' }
     }
     const root = picked.path.replace(/[\\/]+$/, '')
-    const file = `${root}/${BOARD_NAME}`
+    const name = fileName ?? store.boards[boardId] ?? (boardId === MAIN_BOARD_ID ? BOARD_NAME : `模板-${boardId}${BOARD_EXT}`)
+    const file = `${root}/${name}`
     let created = false
     if (!existsSync(file)) {
       try {
-        await writeFile(file, BOARD_FILE_TEXT, 'utf8')
+        await writeFile(file, boardFileText(boardId), 'utf8')
         created = true
       } catch (error) {
-        return { ok: false, reason: `无法在工作区创建 ${BOARD_NAME}：${errorMessage(error)}` }
+        return { ok: false, reason: `无法在工作区创建 ${name}：${errorMessage(error)}` }
       }
     }
+    store.boards[boardId] = name
+    await orca.storage.set(K_BOARDS, jsonSafe(store.boards))
     try {
       // Orca validates this path as relative to and inside the workspace, so it gets the name —
       // the file is written at the workspace root for exactly that reason.
-      await orca.host.call('editor.open', { workspaceId: picked.id, path: BOARD_NAME })
+      await orca.host.call('editor.open', { workspaceId: picked.id, path: name })
     } catch (error) {
       return { ok: false, reason: errorMessage(error) }
     }
@@ -568,12 +604,29 @@ export default function activate(orca: OrcaWorkerApi): void {
       : '无限画布：已在编辑区打开整页画布'
   })
 
+  /** Switch this worker session to another board file. Every later canvas.state/... call reads
+   *  that board's own storage. The panel calls this when the person clicks a template card:
+   *  each template is its own `.agentcanvas` file, its own isolated canvas. */
+  orca.panels.handle('canvas.openBoard', async ({ fileName, boardId }) => {
+    const id = typeof boardId === 'string' && boardId ? boardId : MAIN_BOARD_ID
+    const answer = await openBoardFile(id, typeof fileName === 'string' && fileName ? fileName : undefined)
+    if (!answer.ok) return answer
+    store.boardId = id
+    store.loaded = false // next state request re-reads this board's storage
+    return answer
+  })
+
   // ---- panel request handlers ----
   // The sidebar panel auto-opens the full-page board on its very first state request, so the
   // person never clicks 整页 by hand（"侧栏模式不用了"）. Editor-tab mounts (surface 'editor')
   // are already full-page and skip it; a module flag keeps it to once per worker session, so
   // closing the tab mid-session is never fought.
-  orca.panels.handle('canvas.state', async (_input, context) => {
+  orca.panels.handle('canvas.state', async (input, context) => {
+    const id = typeof input?.boardId === 'string' && input.boardId ? input.boardId : MAIN_BOARD_ID
+    if (id !== store.boardId) {
+      store.boardId = id
+      store.loaded = false
+    }
     if (context.panel.surface !== 'editor' && !autoOpened) {
       autoOpened = true
       const opened = await openBoardFile().catch(() => null)
@@ -596,9 +649,9 @@ export default function activate(orca: OrcaWorkerApi): void {
           changed = true
         }
       }
-      if (changed) await orca.storage.set(K_FRAMES, jsonSafe(store.frames))
+      if (changed) await orca.storage.set(k(K_FRAMES), jsonSafe(store.frames))
     }
-    await orca.storage.set(K_LAYOUT, jsonSafe(layout))
+    await orca.storage.set(k(K_LAYOUT), jsonSafe(layout))
     return { ok: true } as const
   })
 
@@ -614,7 +667,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, reason: '这条连线会形成循环依赖：下游产物无法回流给上游。如确需互相唤醒，请改为两条各自说明用途的连线，或合并为一个流程分组' }
     }
     store.edges.push({ id: `manual:${from}->${to}`, from, to, kind: 'manual', label, builtin: false })
-    await orca.storage.set(K_EDGES, jsonSafe(store.edges))
+    await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
     await audit('edge.add', `${from} → ${to}${label ? `（${label}）` : ''}`)
     void refresh(true)
     return { ok: true }
@@ -625,7 +678,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const before = store.edges.length
     store.edges = store.edges.filter((e) => e.id !== id)
     if (store.edges.length !== before) {
-      await orca.storage.set(K_EDGES, jsonSafe(store.edges))
+      await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
       await audit('edge.delete', id)
     }
     void refresh(true)
@@ -641,7 +694,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const text = String(label ?? '').trim()
     if (!text) return { ok: false, reason: '连线内容不能为空' }
     edge.label = text
-    await orca.storage.set(K_EDGES, jsonSafe(store.edges))
+    await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
     await audit('edge.label', `${edge.from} → ${edge.to}：${text.slice(0, 60)}`)
     void refresh(true)
     return { ok: true }
@@ -657,7 +710,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     if (typeof view.expanded === 'boolean') next.expanded = view.expanded
     store.views[nodeId] = next
-    await orca.storage.set(K_VIEWS, jsonSafe(store.views))
+    await orca.storage.set(k(K_VIEWS), jsonSafe(store.views))
     return { ok: true } as const
   })
 
@@ -666,7 +719,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const trimmed = String(text ?? '').trim()
     if (trimmed) store.notes[nodeId] = trimmed
     else delete store.notes[nodeId]
-    await orca.storage.set(K_NOTES, jsonSafe(store.notes))
+    await orca.storage.set(k(K_NOTES), jsonSafe(store.notes))
     void refresh(true)
     return { ok: true } as const
   })
@@ -681,7 +734,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       .slice(0, 40)
     if (list.length > 0) store.stepLists[nodeId] = list
     else delete store.stepLists[nodeId]
-    await orca.storage.set(K_STEPS, jsonSafe(store.stepLists))
+    await orca.storage.set(k(K_STEPS), jsonSafe(store.stepLists))
     void refresh(true)
     return { ok: true } as const
   })
@@ -689,7 +742,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('canvas.routing', async ({ mode }) => {
     await ensureLoaded()
     store.routing = mode === 'bezier' ? 'bezier' : 'pcb'
-    await orca.storage.set(K_ROUTING, store.routing)
+    await orca.storage.set(k(K_ROUTING), store.routing)
     void refresh(true)
     return { ok: true } as const
   })
@@ -704,8 +757,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     const py = Number(y) || 0
     store.drafts.push({ id, name: title, content: String(content ?? '').trim() || undefined, x: px, y: py, createdAt: Date.now() })
     store.layout[id] = { x: px, y: py }
-    await orca.storage.set(K_DRAFTS, jsonSafe(store.drafts))
-    await orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
+    await orca.storage.set(k(K_DRAFTS), jsonSafe(store.drafts))
+    await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
     await audit('node.draftAdd', title)
     // Awaited: the panel may wire this node in the very next request, and the edge handler
     // validates both ends against the snapshot.
@@ -726,10 +779,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     store.layout[`offer:${key}`] = { x: draft.x, y: draft.y }
     store.drafts = store.drafts.filter((d) => d.id !== id)
     store.hidden = store.hidden.filter((h) => h !== id)
-    await orca.storage.set(K_OFFERS, jsonSafe(store.offers))
-    await orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
-    await orca.storage.set(K_DRAFTS, jsonSafe(store.drafts))
-    await orca.storage.set(K_HIDDEN, jsonSafe(store.hidden))
+    await orca.storage.set(k(K_OFFERS), jsonSafe(store.offers))
+    await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
+    await orca.storage.set(k(K_DRAFTS), jsonSafe(store.drafts))
+    await orca.storage.set(k(K_HIDDEN), jsonSafe(store.hidden))
     await audit('node.draftConvert', `${draft.name} → 创建卡片`)
     void refresh(true)
     return { ok: true }
@@ -742,7 +795,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (hidden) set.add(nodeId)
     else set.delete(nodeId)
     store.hidden = [...set]
-    await orca.storage.set(K_HIDDEN, jsonSafe(store.hidden))
+    await orca.storage.set(k(K_HIDDEN), jsonSafe(store.hidden))
     await audit('node.hide', `${hidden ? '隐藏' : '显示'} ${nodeId}`)
     void refresh(true)
     return { ok: true, hidden: store.hidden }
@@ -762,11 +815,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       delete store.views[nodeId]
       delete store.stepLists[nodeId]
       store.edges = store.edges.filter((e) => e.from !== nodeId && e.to !== nodeId)
-      await orca.storage.set(K_DRAFTS, jsonSafe(store.drafts))
-      await orca.storage.set(K_EDGES, jsonSafe(store.edges))
-      await orca.storage.set(K_NOTES, jsonSafe(store.notes))
-      await orca.storage.set(K_VIEWS, jsonSafe(store.views))
-      await orca.storage.set(K_STEPS, jsonSafe(store.stepLists))
+      await orca.storage.set(k(K_DRAFTS), jsonSafe(store.drafts))
+      await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
+      await orca.storage.set(k(K_NOTES), jsonSafe(store.notes))
+      await orca.storage.set(k(K_VIEWS), jsonSafe(store.views))
+      await orca.storage.set(k(K_STEPS), jsonSafe(store.stepLists))
       await audit('node.delete', `草稿 ${node.name} 已删除`)
       void refresh(true)
       return { ok: true }
@@ -774,8 +827,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (node.source === 'offer') {
       store.offers = store.offers.filter((o) => `offer:${o.key}` !== nodeId)
       delete store.layout[nodeId]
-      await orca.storage.set(K_OFFERS, jsonSafe(store.offers))
-      await orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
+      await orca.storage.set(k(K_OFFERS), jsonSafe(store.offers))
+      await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
       await audit('node.delete', `${node.name}：占位记录已移除（Orca 卡片仍在 Bot 会话中）`)
       void refresh(true)
       return { ok: true }
@@ -791,11 +844,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     delete store.views[nodeId]
     delete store.notes[nodeId]
     store.groups = store.groups.map((g) => ({ ...g, members: g.members.filter((m) => m !== nodeId) }))
-    await orca.storage.set(K_EDGES, jsonSafe(store.edges))
-    await orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
-    await orca.storage.set(K_VIEWS, jsonSafe(store.views))
-    await orca.storage.set(K_NOTES, jsonSafe(store.notes))
-    await orca.storage.set(K_GROUPS, jsonSafe(store.groups))
+    await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
+    await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
+    await orca.storage.set(k(K_VIEWS), jsonSafe(store.views))
+    await orca.storage.set(k(K_NOTES), jsonSafe(store.notes))
+    await orca.storage.set(k(K_GROUPS), jsonSafe(store.groups))
     await audit('node.delete', `工作区 ${node.name} 已由 Orca 删除`)
     void refresh(true)
     return { ok: true }
@@ -814,7 +867,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       steps: (Array.isArray(steps) ? steps : []).map((s) => String(s).trim()).filter(Boolean).slice(0, 40),
       createdAt: Date.now(),
     })
-    await orca.storage.set(K_USER_TPLS, jsonSafe(store.userTpls))
+    await orca.storage.set(k(K_USER_TPLS), jsonSafe(store.userTpls))
     await audit('template.save', title)
     return { ok: true, id }
   })
@@ -825,7 +878,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const removed = store.userTpls.find((t) => t.id === id)
     if (!removed) return { ok: false, reason: '模板不存在，可能已被删除' }
     store.userTpls = store.userTpls.filter((t) => t.id !== id)
-    await orca.storage.set(K_USER_TPLS, jsonSafe(store.userTpls))
+    await orca.storage.set(k(K_USER_TPLS), jsonSafe(store.userTpls))
     await audit('template.delete', removed.name)
     return { ok: true }
   })
@@ -838,7 +891,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     } else {
       store.groups.push({ id: saved, name, members })
     }
-    await orca.storage.set(K_GROUPS, jsonSafe(store.groups))
+    await orca.storage.set(k(K_GROUPS), jsonSafe(store.groups))
     await audit(id ? 'group.update' : 'group.save', `${name}（${members.length} 个节点）`)
     void refresh(true)
     return { ok: true, id: saved } as const
@@ -848,7 +901,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     await ensureLoaded()
     const g = store.groups.find((x) => x.id === id)
     store.groups = store.groups.filter((x) => x.id !== id)
-    await orca.storage.set(K_GROUPS, jsonSafe(store.groups))
+    await orca.storage.set(k(K_GROUPS), jsonSafe(store.groups))
     if (g) await audit('group.delete', g.name)
     void refresh(true)
     return { ok: true } as const
@@ -993,14 +1046,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     const at = store.frames.findIndex((f) => f.id === clean.id)
     if (at >= 0) store.frames[at] = clean
     else store.frames.push(clean)
-    await orca.storage.set(K_FRAMES, jsonSafe(store.frames))
+    await orca.storage.set(k(K_FRAMES), jsonSafe(store.frames))
     return { ok: true, frame: clean }
   })
 
   orca.panels.handle('frame.delete', async ({ id }) => {
     await ensureLoaded()
     store.frames = store.frames.filter((f) => f.id !== id)
-    await orca.storage.set(K_FRAMES, jsonSafe(store.frames))
+    await orca.storage.set(k(K_FRAMES), jsonSafe(store.frames))
     return { ok: true }
   })
 
@@ -1078,10 +1131,15 @@ export default function activate(orca: OrcaWorkerApi): void {
         createdAt: Date.now(),
         steps: tplSteps?.map((s) => ({ text: s, done: false })),
       })
-      await orca.storage.set(K_OFFERS, jsonSafe(store.offers))
+      await orca.storage.set(k(K_OFFERS), jsonSafe(store.offers))
       if (x != null && y != null) {
         store.layout[`offer:${key}`] = { x, y }
-        await orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
+        await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
+      }
+      // Remember which template made this node so a template board shows only its own nodes.
+      if (template) {
+        store.nodeTemplates[`offer:${key}`] = template
+        await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
       }
       await audit('bot.create-offer', `${name}（等待确认）`)
       scheduleRefresh()
@@ -1097,7 +1155,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     const worktreeId = r.result.workspaceId ?? ''
     if (worktreeId && x != null && y != null) {
       store.layout[worktreeId] = { x, y }
-      await orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
+      await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
+    }
+    if (template && worktreeId) {
+      store.nodeTemplates[worktreeId] = template
+      await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
     }
     await audit('worktree.create', `${name}${agent ? ` @ ${agent}` : ''}`)
     scheduleRefresh()
@@ -1190,7 +1252,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     store.offers = store.offers.map((o) =>
       o.key === key && o.steps ? { ...o, steps: o.steps.map((s, i) => ({ ...s, done: done.includes(i) })) } : o
     )
-    await orca.storage.set(K_OFFERS, jsonSafe(store.offers))
+    await orca.storage.set(k(K_OFFERS), jsonSafe(store.offers))
     return { ok: true }
   })
 
@@ -1208,7 +1270,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       members,
       flowEdges: edges,
     })
-    await orca.storage.set(K_FLOWS, jsonSafe(store.flows))
+    await orca.storage.set(k(K_FLOWS), jsonSafe(store.flows))
     await audit('flow.import', `${name}（${members.length} 个节点）`)
     return { ok: true, id }
   })
@@ -1231,8 +1293,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       created++
     }
     if (created === 0) return { ok: false, created: 0, reason: '未能发出任何创建卡片，请确认 Orca 正在运行' }
-    await orca.storage.set(K_OFFERS, jsonSafe(store.offers))
-    await orca.storage.set(K_LAYOUT, jsonSafe(store.layout))
+    await orca.storage.set(k(K_OFFERS), jsonSafe(store.offers))
+    await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
     await audit('flow.drop', `${flow.name} → ${created} 张创建卡片`)
     scheduleRefresh()
     return { ok: true, created }
@@ -1361,15 +1423,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     await ensureLoaded()
     if (layout) {
       store.layout = layout
-      await orca.storage.set(K_LAYOUT, jsonSafe(layout))
+      await orca.storage.set(k(K_LAYOUT), jsonSafe(layout))
     }
     if (edges) {
       store.edges = edges
-      await orca.storage.set(K_EDGES, jsonSafe(edges))
+      await orca.storage.set(k(K_EDGES), jsonSafe(edges))
     }
     if (groups) {
       store.groups = groups
-      await orca.storage.set(K_GROUPS, jsonSafe(groups))
+      await orca.storage.set(k(K_GROUPS), jsonSafe(groups))
     }
     void refresh(true)
     return { ok: true } as const
@@ -1379,7 +1441,6 @@ export default function activate(orca: OrcaWorkerApi): void {
   // pointed at the left sidebar and asked for it gone. Left only — `toggle` flips whatever
   // state a sidebar is in, so touching one they had already closed would open it instead.
   const CHROME_TOGGLES = ['sidebar.left.toggle'] as const
-  orca.panels.handle('canvas.openBoard', () => openBoardFile())
 
   orca.panels.handle('canvas.chrome', async ({ hide }) => {
     if (hide) {
