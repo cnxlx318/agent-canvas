@@ -553,7 +553,10 @@ export function persistView(nodeId, patch) {
 const SELF_BOARD = new Set(['canvas.openBoard'])
 
 export async function ask(name, input) {
-  const payload = input && !SELF_BOARD.has(name) ? { ...input, boardId: board.id } : input
+  let payload = input && !SELF_BOARD.has(name) ? { ...input, boardId: board.id } : input
+  if (payload && typeof payload === 'object') {
+    for (const key of Object.keys(payload)) if (payload[key] === undefined) delete payload[key]
+  }
   try {
     return await orca.plugin.request(name, payload)
   } catch (error) {
