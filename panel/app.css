@@ -809,6 +809,9 @@ kbd {
   line-height: 1.5;
   padding: 0;
 }
+.nodebar > :nth-child(n + 4) {
+  margin-left: auto;
+}
 .nodebar-dot {
   width: 11px;
   height: 11px;
