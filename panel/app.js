@@ -761,11 +761,12 @@ function syncNodeBar() {
   const a = worldToScreen(p.x, p.y + s.h)
   const b = worldToScreen(p.x + s.w, p.y + s.h)
   bar.hidden = false
-  const nodeW = Math.max(b.x - a.x, 320)
-  bar.style.left = `${Math.max(4, Math.min(window.innerWidth - nodeW - 4, a.x))}px`
-  bar.style.top = `${b.y + 6}px`
-  // Wider than the node is fine (遮住其他节点没关系): a long input beats a cramped one.
-  bar.style.width = `${Math.min(nodeW + 120, 640)}px`
+  const nodeW = b.x - a.x
+  // Bigger and wider than the node: the bar may cover other nodes (user asked for this).
+  const w = Math.min(Math.max(nodeW + 200, 520), 900)
+  bar.style.left = `${Math.max(4, Math.min(window.innerWidth - w - 4, a.x + nodeW / 2 - w / 2))}px`
+  bar.style.top = `${b.y + 8}px`
+  bar.style.width = `${w}px`
   const dot = $('nodebarDot')
   const meta = STATES[node.state] ?? STATES.idle
   dot.style.background = `var(${meta.color})`
