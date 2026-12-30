@@ -580,6 +580,38 @@ test('binding model: unbind takes an Orca node off the canvas (Orca untouched); 
   await worker.deactivate()
 })
 
+test('catalog gives bot-home bots their real node id; a ghost bot: binding heals onto the worktree node', async () => {
+  fixture()
+  main.testHooks.deps.worktreePs = async () => [
+    { worktreeId: 'wt-home', hostId: 'local', displayName: '审查员', bot: '审查员', botHome: true, agents: [] },
+  ]
+  const worker = await mountWorker(main, {
+    host: mockHost({
+      storage: {
+        nodeBindings: { 'bot:审查员': 'adopt' },
+        layout: { 'bot:审查员': { x: 7, y: 9 } },
+        edges: [], groups: [], offers: [], audit: [], flows: [],
+      },
+      settings: { notifyOnAttention: false },
+      results: { 'agent.listSessions': { sessions: [
+        { sessionId: 'sh', agent: 'omp', title: 'Home', workspaceId: 'wt-home', hostId: 'local', branch: null, createdAt: 1, updatedAt: 5, messageCount: 2, totalTokens: 5, running: false },
+      ], truncated: false } },
+    }),
+  })
+  // 目录：bot-home bot 的 id 必须是它的工作区节点 id（绑了才画得出节点）。
+  const cat = await worker.request('canvas.catalog', {})
+  assert.equal(cat.ok, true)
+  assert.deepEqual(cat.bots.map((b: { id: string }) => b.id), ['wt-home'], 'bot-home bot 给出真实节点 id，而不是画不出的 bot:名')
+  assert.equal(cat.bots[0].bound, false, '旧的 bot:名 幽灵绑定不算这个真节点的绑定')
+  assert.deepEqual(cat.sessions.map((s: { id: string }) => s.id), [], 'bot-home 工作区不再作为会话重复出现')
+  // build：幽灵绑定治愈——搬到真节点、删幽灵、坐标跟着走。
+  const payload = await state(worker)
+  assert.ok(payload.snapshot.nodes.some((n: { id: string }) => n.id === 'wt-home'), '幽灵绑定治愈后真节点上画布')
+  assert.deepEqual(payload.layout['wt-home'], { x: 7, y: 9 }, '接入坐标一并迁移')
+  assert.ok(!('bot:审查员' in payload.layout), '幽灵坐标清掉')
+  await worker.deactivate()
+})
+
 // ---------- full-page canvas entry ----------
 test('the full-page entry writes the board file into the workspace and opens it', async () => {
   fixture()

@@ -1000,6 +1000,23 @@ function k(base: string): string {
           }
         }
       }
+      // 幽灵绑定治愈：早期「从已创建中选取」给有 bot-home 工作区的 bot 记了 `bot:<名>`,
+      // 但那种 bot 的画布节点其实是它的工作区（id=worktreeId），`bot:<名>` 永远渲染不出节点
+      // （实测：接入提示成功、画布空空）。把旧绑定搬到真节点上，删幽灵，坐标一并带走。
+      for (const bot of bots ?? []) {
+        const ghost = `bot:${bot.name}`
+        const home = (ps ?? []).find((w) => w.botHome && w.bot === bot.name)?.worktreeId
+        if (home && bound[ghost] != null && bound[home] == null) {
+          bound[home] = bound[ghost]
+          delete bound[ghost]
+          if (store.layout[ghost] && store.layout[home] == null) store.layout[home] = store.layout[ghost]
+          if (store.layout[ghost] != null) {
+            delete store.layout[ghost]
+            await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
+          }
+          rebound = true
+        }
+      }
       if (rebound) await persistBindings()
       snapshot.nodes = snapshot.nodes.filter((n) => bound[n.id] != null)
     }
@@ -1873,16 +1890,24 @@ function k(base: string): string {
       const cur = byWs.get(s.workspaceId)
       if (!cur || s.updatedAt > cur.updatedAt) byWs.set(s.workspaceId, s)
     }
+    // A bot that owns a bot-home worktree IS that worktree's node on the canvas (id =
+    // worktreeId), NOT `bot:<name>` — mirroring buildScene step 2. Offering `bot:<name>` for
+    // such a bot creates a binding that never renders (实测: 「已接入」toast 成功、画布无节点，
+    // 自动排布也不动它). Give the real id so the pick actually shows a node.
+    const ps = await testHooks.deps.worktreePs()
+    const homeOf = new Map<string, string>()
+    for (const wt of ps ?? []) if (wt.botHome && wt.bot) homeOf.set(wt.bot, wt.worktreeId)
+    const seen = new Set<string>()
+    const botRows = bots.map((b) => {
+      const id = homeOf.get(b.name) ?? `bot:${b.name}`
+      seen.add(id)
+      return { id, name: b.name, agent: b.agent ?? null, specialty: (b.specialty ?? '').slice(0, 80), bound: bound[id] != null }
+    })
     return jsonSafe({
       ok: true,
-      bots: bots.map((b) => ({
-        id: `bot:${b.name}`,
-        name: b.name,
-        agent: b.agent ?? null,
-        specialty: (b.specialty ?? '').slice(0, 80),
-        bound: bound[`bot:${b.name}`] != null,
-      })),
-      sessions: [...byWs.values()].map((s) => ({
+      bots: botRows,
+      // 会话去重：bot-home 工作区已由上面的 bot 条目代表，别在「会话」里再列一遍同一节点。
+      sessions: [...byWs.values()].filter((s) => !seen.has(s.workspaceId!)).map((s) => ({
         id: s.workspaceId as string,
         name: s.title || s.workspaceId!,
         agent: s.agent,
@@ -2159,8 +2184,11 @@ function k(base: string): string {
   orca.panels.handle('canvas.patch', async ({ layout, edges, groups }) => {
     await ensureLoaded()
     if (layout) {
-      store.layout = layout
-      await orca.storage.set(k(K_LAYOUT), jsonSafe(layout))
+      // 面板整表回写时剪掉已不存在的 offer 坐标：面板内存里可能还留着被复核撤掉的占位,
+      // 不剪的话幽灵坐标会重新写回存储（实测 offer:of_myahuzw7 复活）。
+      const offerKeys = new Set(store.offers.map((o) => `offer:${o.key}`))
+      store.layout = Object.fromEntries(Object.entries(layout).filter(([id]) => !id.startsWith('offer:') || offerKeys.has(id)))
+      await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
     }
     if (edges) {
       store.edges = edges

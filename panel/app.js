@@ -487,8 +487,10 @@ window.addEventListener('blur', () => {
 function moveSelection(key) {
   const ids = live.order.filter((id) => !live.nodes.get(id)._hidden)
   if (ids.length === 0) return
+  // 已选中的节点被过滤隐藏时不算"当前"：否则 Enter/重跑会打到看不见的第一节点
+  // （实测：过滤搜索后按方向键，抽屉开在隐藏的已拉黑 bot 上，消息误发给它）。
   const current = [...sel.nodes][0]
-  const curNode = current ? live.nodes.get(current) : null
+  const curNode = current && !live.nodes.get(current)?._hidden ? live.nodes.get(current) : null
   if (!curNode) {
     sel.nodes = new Set([ids[0]])
     centerOn(ids[0])

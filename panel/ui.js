@@ -1714,13 +1714,31 @@ function renderDiff(before, after) {
   return out.join('\n')
 }
 
+/** 新节点落点：与任何可见节点的卡片矩形相交就向右下步进一格（30px 错位可辨），
+ *  最多 12 步后放弃（自动排布随时能收拾）。只避让视口中心连建重叠，拖放落点(at)不干预。 */
+function nextFreeSpot(p) {
+  const W = nodeSize({}).w + 24
+  const H = nodeSize({}).h + 24
+  const taken = [...live.order]
+    .map((id) => live.layout.get(id) ?? (live.nodes.get(id)?._fx != null ? { x: live.nodes.get(id)._fx, y: live.nodes.get(id)._fy } : null))
+    .filter(Boolean)
+  let { x, y } = p
+  for (let i = 0; i < 12 && taken.some((t) => Math.abs(t.x - x) < W && Math.abs(t.y - y) < H); i++) {
+    x += 30
+    y += 30
+  }
+  return { x, y }
+}
+
 // ---------- create dialog (doc P1-8: same fields as Orca's own create flow) ----------
 /** `kind` preselects the segment (menu 新建 Bot/Git 任务); `prefill` fills name+purpose (复制节点). */
 export async function openCreate(template, at, kind, prefill) {
   const modal = $('modal')
   const card = $('modalCard')
   modal.hidden = false
-  const positions = at ?? { x: (-cam.x + window.innerWidth / 2) / cam.scale, y: (-cam.y + window.innerHeight / 2) / cam.scale }
+  // 键盘 N / 工具栏入口没有落点=视口中心：连开两次会把第二个节点叠在第一个正上
+  // 面（实测：两 Bot 同坐标，后建的"凭空消失"）。往右下步进躲开已有节点。
+  const positions = at ?? nextFreeSpot({ x: (-cam.x + window.innerWidth / 2) / cam.scale, y: (-cam.y + window.innerHeight / 2) / cam.scale })
   // The agent list is read live so a newly installed agent shows up here too (Orca's own rule).
   const installed = await ask('agent.installed', {})
   const agentList = installed?.ok && installed.agents.length > 0 ? installed.agents : ['claude', 'codex', 'omp']
