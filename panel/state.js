@@ -95,11 +95,12 @@ const STRINGS = {
     terminalReplyHint: '该节点是终端 Agent：画布不替代终端，请用“打开工作区”在终端里回复',
     helpKeys: [
       ['N', '新建节点'],
-      ['右键空白处', '菜单：新建 Bot/Git 任务/空节点'],
-      ['右键节点', '菜单：打开/复制/克隆/字号/删除'],
+      ['右键空白处', '菜单：新建 Bot/Git 任务/大框'],
+      ['左键拖动空白处', '框选多个节点'],
+      ['Space+左键 / 中键拖动', '平移画布'],
+      ['右键已选节点', '菜单：加入大框/打开/复制/字号'],
       ['双击节点', '展开/收起内容'],
       ['拖节点右下角', '调整节点大小'],
-      ['连线拖到空白处', '创建节点并连线'],
       ['Delete', '删除选中的手动连线'],
       ['Ctrl+A', '全选'],
       ['Enter', '打开选中节点详情'],
@@ -158,6 +159,12 @@ const STRINGS = {
     frameDelete: '删除大框（不伤节点）',
     chatTab: '交互',
     chatSend: '发送',
+    ok: '确定',
+    frameAddToBox: '把所选节点加入大框',
+    frameAddToNew: '新建大框并放入所选节点',
+    framePickTitle: '加入哪个大框',
+    framePickNone: '暂无大框，请选「新建大框并放入所选节点」',
+    framePicked: (n, name) => `${n} 个节点已加入「${name}」`,
     chatSteer: '插话',
     chatSteerHint: '运行中直接插话（--now），不等本轮结束',
     chatAttach: '附件',
@@ -305,11 +312,12 @@ const STRINGS = {
     terminalReplyHint: 'Terminal agent: the canvas does not replace the terminal — reply in its workspace',
     helpKeys: [
       ['N', 'New node'],
-      ['Right-click canvas', 'Menu: new Bot / Git task / empty node'],
-      ['Right-click node', 'Menu: open / copy / clone / font / delete'],
+      ['Right-click canvas', 'Menu: new Bot / Git task / box'],
+      ['Left-drag on blank canvas', 'Marquee-select nodes'],
+      ['Space+drag / middle-drag', 'Pan the canvas'],
+      ['Right-click a selection', 'Menu: add to box / open / copy / font'],
       ['Double-click node', 'Expand / collapse content'],
       ['Drag node corner', 'Resize the node'],
-      ['Wire onto blank space', 'Create node and connect'],
       ['Delete', 'Delete selected manual edge'],
       ['Ctrl+A', 'Select all'],
       ['Enter', 'Open detail of selection'],
@@ -366,6 +374,12 @@ const STRINGS = {
     frameDelete: 'Delete box (nodes keep running)',
     chatTab: 'Chat',
     chatSend: 'Send',
+    ok: 'OK',
+    frameAddToBox: 'Add selected nodes to a box',
+    frameAddToNew: 'New box for the selected nodes',
+    framePickTitle: 'Which box',
+    framePickNone: 'No boxes yet — choose “New box for the selected nodes”',
+    framePicked: (n, name) => `${n} nodes added to “${name}”`,
     chatSteer: 'Steer',
     chatSteerHint: 'Interject while it runs (--now), without waiting for the turn',
     chatAttach: 'Attach',
@@ -504,7 +518,7 @@ export function nodeProgress(node) {
 
 export const cam = { x: 0, y: 0, scale: 1 }
 export const sel = { nodes: new Set(), edges: new Set(), todos: new Set() }
-export const ui = { drawer: null, modal: null, linkFrom: null, pointer: { x: 0, y: 0 }, dragging: false, booted: false, reduceMotion: false, viewDirty: new Set(), frameDrag: null, frameHover: null, snapFrame: null }
+export const ui = { drawer: null, modal: null, linkFrom: null, pointer: { x: 0, y: 0 }, dragging: false, booted: false, reduceMotion: false, viewDirty: new Set(), frameDrag: null, frameHover: null, snapFrame: null, space: false }
 
 /** This frame's board: read from the .agentcanvas file content by the editor frame (each
  *  template is its own isolated board), 'main' when there is no document (sidebar panel). */

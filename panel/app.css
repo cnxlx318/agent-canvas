@@ -695,6 +695,17 @@ button:disabled {
   gap: 8px;
   margin-top: 14px;
 }
+/* askChoice 选项列表：纵向堆叠的整宽按钮 */
+.ask-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+.ask-choices button {
+  width: 100%;
+  text-align: left;
+}
 .seg {
   display: flex;
   gap: 6px;

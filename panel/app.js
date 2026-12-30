@@ -1,9 +1,9 @@
 // 入口：接线 Orca 帧事件、数据流、工具栏、键盘快捷键与全屏。
 /* global orca */
 'use strict'
-import { ask, board, cam, live, nodeSize, persistEdits, persistView, pushHistory, redo, sel, STATES, ui, undo, view, toast, clearCssCache } from './state.js'
+import { ask, board, cam, live, nodeSize, persistEdits, persistFrames, persistView, pushHistory, redo, sel, STATES, ui, undo, view, toast, clearCssCache } from './state.js'
 import { centerOn, computeBounds, draw, fitView, nodePosOf, resize, worldToScreen } from './render.js'
-import { applyI18n, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, openModelPicker, promptEdgeLabel, readAsBase64, renderGroups, renderInbox, renderTemplates } from './ui.js'
+import { applyI18n, askChoice, askConfirm, askText, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, openModelPicker, promptEdgeLabel, readAsBase64, renderGroups, renderInbox, renderTemplates } from './ui.js'
 import { iconUri } from './model-icons.js'
 
 const $ = (id) => document.getElementById(id)
@@ -374,6 +374,15 @@ window.addEventListener('keydown', (event) => {
   const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement
   const mod = event.ctrlKey || event.metaKey
 
+  // Space 按住=平移模式（左键拖动默认是框选）。按钮获得焦点时别抢走空格的激活行为。
+  const onButton = target instanceof HTMLButtonElement
+  if (event.code === 'Space' && !typing && !onButton) {
+    if (!$('modal').hidden) return // 对话框里别抢空格
+    ui.space = true
+    event.preventDefault()
+    return
+  }
+
   if (event.key === 'Escape') {
     if (!$('ctxmenu').hidden) return hideCtxMenu()
     if (!$('help').hidden) return hideHelp()
@@ -474,6 +483,12 @@ window.addEventListener('keydown', (event) => {
     return moveSelection(event.key)
   }
 })
+window.addEventListener('keyup', (event) => {
+  if (event.code === 'Space') ui.space = false
+})
+window.addEventListener('blur', () => {
+  ui.space = false
+})
 
 function moveSelection(key) {
   const ids = live.order.filter((id) => !live.nodes.get(id)._hidden)
@@ -549,6 +564,94 @@ window.addEventListener('canvas:context', (event) => {
   buildCtxMenu(event.detail, ctxActions(event.detail))
 })
 
+/** Pack nodes into a frame's interior in a left-to-right, top-to-bottom grid（装框=几何入框，
+ *  membership 是几何的，摆进去即成为成员）. */
+function placeNodesIntoFrame(frame, ids) {
+  const pad = 26
+  const gap = 18
+  const items = []
+  for (const id of ids) {
+    const node = live.nodes.get(id)
+    const p = nodePosOf(id)
+    if (!node || !p) continue
+    const s = nodeSize(node)
+    items.push({ id, p, w: Math.min(s.w, frame.w - pad * 2), h: s.h })
+  }
+  items.sort((a, b) => a.p.y - b.p.y || a.p.x - b.p.x)
+  let x = frame.x + pad
+  let y = frame.y + pad
+  let rowH = 0
+  for (const it of items) {
+    if (x > frame.x + pad && x + it.w > frame.x + frame.w - pad) {
+      x = frame.x + pad
+      y += rowH + gap
+      rowH = 0
+    }
+    live.layout.set(it.id, { x: Math.round(x), y: Math.round(y) })
+    x += it.w + gap
+    rowH = Math.max(rowH, it.h)
+  }
+}
+
+// 框选后右键：把所选节点装进大框（现有框里挑一个，或就地新建一个把它们圈进去）。
+async function addToBoxSelection() {
+  const zh = view.lang === 'zh'
+  const ids = [...sel.nodes]
+  if (ids.length === 0) return
+  const options = [...live.frames.map((f) => f.name), zh ? '＋ 新建大框并放入' : '＋ New box for them']
+  const pick = await askChoice({ title: view.t('framePickTitle'), hint: live.frames.length === 0 ? view.t('framePickNone') : '', options })
+  if (pick === null) return
+  if (pick === options.length - 1) return newBoxFromSelection(ids)
+  const frame = live.frames[pick]
+  if (!frame) return
+  pushHistory()
+  placeNodesIntoFrame(frame, ids)
+  persistEdits()
+  persistFrames()
+  toast(view.t('framePicked', ids.length, frame.name))
+  draw()
+}
+
+/** New box sized to the selection, snapped tight around it（新建大框并放入所选节点）. */
+async function newBoxFromSelection(ids) {
+  const zh = view.lang === 'zh'
+  if (ids.length === 0) return
+  const name = await askText({ title: zh ? '大框名称' : 'box name', value: zh ? '大框' : 'Box' })
+  if (name === null) return
+  let x0 = Infinity
+  let y0 = Infinity
+  let x1 = -Infinity
+  let y1 = -Infinity
+  for (const id of ids) {
+    const p = nodePosOf(id)
+    const node = live.nodes.get(id)
+    if (!p || !node) continue
+    const s = nodeSize(node)
+    x0 = Math.min(x0, p.x)
+    y0 = Math.min(y0, p.y)
+    x1 = Math.max(x1, p.x + s.w)
+    y1 = Math.max(y1, p.y + s.h)
+  }
+  if (!Number.isFinite(x0)) return
+  const pad = 40
+  const frame = {
+    id: `fr_${Date.now().toString(36)}`,
+    kind: 'project',
+    name: name || (zh ? '大框' : 'Box'),
+    x: Math.round(x0 - pad),
+    y: Math.round(y0 - pad),
+    w: Math.max(240, Math.round(x1 - x0 + pad * 2)),
+    h: Math.max(160, Math.round(y1 - y0 + pad * 2)),
+    project: null,
+    members: ids,
+  }
+  live.frames.push(frame)
+  const answer = await ask('frame.save', { frame })
+  if (answer?.ok) toast(view.t('framePicked', ids.length, frame.name))
+  else if (answer?.reason) toast(String(answer.reason), true)
+  draw()
+}
+
 function ctxActions() {
   return {
     create: (kind, x, y) => openCreate(null, { x, y }, kind),
@@ -607,15 +710,15 @@ function ctxActions() {
     newFrame: async (kind, x, y) => {
       const zh = view.lang === 'zh'
       const label = kind === 'project' ? (zh ? '项目框名称（可留空稍后改）' : 'project box name') : (zh ? '群聊框名称' : 'group box name')
-      const name = prompt(label, '')
+      const name = await askText({ title: label })
       if (name === null) return
       let project = null
       if (kind === 'project') {
-        const pick = prompt(zh ? '绑定的项目名（可留空；留空则只作为区域框）' : 'bound project name (optional)', name.trim())
+        const pick = await askText({ title: zh ? '绑定的项目名（可留空；留空则只作为区域框）' : 'bound project name (optional)', value: name.trim() })
         if (pick === null) return
-        project = pick.trim() || null
+        project = pick || null
       }
-      const frame = { id: `fr_${Date.now().toString(36)}`, kind, name: name.trim() || (zh ? (kind === 'project' ? '项目' : '群聊') : kind), x: Math.round(x), y: Math.round(y), w: 620, h: 420, project, members: [] }
+      const frame = { id: `fr_${Date.now().toString(36)}`, kind, name: name || (zh ? (kind === 'project' ? '项目' : '群聊') : kind), x: Math.round(x), y: Math.round(y), w: 620, h: 420, project, members: [] }
       live.frames.push(frame)
       const answer = await ask('frame.save', { frame })
       if (answer?.ok) {
@@ -623,29 +726,33 @@ function ctxActions() {
         draw()
       } else if (answer?.reason) toast(String(answer.reason), true)
     },
+    addToBox: () => addToBoxSelection(),
     frameNewTask: (frame) => {
       // 项目框里建任务: the create form opens with this box's project preselected（框内建任务）.
       openCreate(null, { x: frame.x + 24, y: frame.y + 24 }, 'worktree', { projectName: frame.project ?? undefined })
     },
     frameAddProject: async (frame) => {
       const zh = view.lang === 'zh'
-      const kind = prompt(zh ? '1 = 登记已有文件夹\n2 = 克隆 Git 地址' : '1 = add an existing folder\n2 = clone a git url', '1')
-      if (kind !== '1' && kind !== '2') return
-      if (kind === '1') {
-        const path = prompt(zh ? '文件夹完整路径' : 'full folder path', '')
-        if (!path?.trim()) return
-        const answer = await ask('frame.addProject', { name: frame.name, path: path.trim() })
+      const pick = await askChoice({
+        title: zh ? '给大框绑定项目' : 'bind a project',
+        options: [zh ? '登记已有文件夹' : 'add an existing folder', zh ? '克隆 Git 地址' : 'clone a git url'],
+      })
+      if (pick !== 0 && pick !== 1) return
+      if (pick === 0) {
+        const path = await askText({ title: zh ? '文件夹完整路径' : 'full folder path' })
+        if (!path) return
+        const answer = await ask('frame.addProject', { name: frame.name, path })
         if (answer?.ok) {
           frame.project = answer.name ?? frame.name
           await ask('frame.save', { frame })
-          toast(`${view.t('projectAdded', answer.name ?? path.trim())}`)
+          toast(`${view.t('projectAdded', answer.name ?? path)}`)
           await refreshSoon()
         } else if (answer?.reason) toast(String(answer.reason), true)
         return
       }
-      const url = prompt(zh ? 'Git 仓库地址' : 'git repository url', '')
-      if (!url?.trim()) return
-      const answer = await ask('frame.addProject', { name: frame.name, cloneUrl: url.trim() })
+      const url = await askText({ title: zh ? 'Git 仓库地址' : 'git repository url' })
+      if (!url) return
+      const answer = await ask('frame.addProject', { name: frame.name, cloneUrl: url })
       if (answer?.ok) {
         frame.project = answer.name ?? frame.name
         await ask('frame.save', { frame })
@@ -655,9 +762,9 @@ function ctxActions() {
     },
     frameBroadcast: async (frame) => {
       const zh = view.lang === 'zh'
-      const text = prompt(zh ? '同时发给框内所有 Agent：' : 'send to every agent in the box:', '')
-      if (!text?.trim()) return
-      const answer = await ask('frame.broadcast', { id: frame.id, text: text.trim() })
+      const text = await askText({ title: zh ? '同时发给框内所有 Agent：' : 'send to every agent in the box:', multiline: true })
+      if (!text) return
+      const answer = await ask('frame.broadcast', { id: frame.id, text })
       if (answer?.ok) toast(zh ? `已发送到 ${answer.sent} 个 Agent` : `sent to ${answer.sent} agents`)
       else if (answer?.reason) toast(String(answer.reason), true)
     },
@@ -666,9 +773,9 @@ function ctxActions() {
       if (answer && !answer.ok && answer.reason) toast(String(answer.reason), true)
     },
     frameRename: async (frame) => {
-      const name = prompt(view.t('frameRename'), frame.name)
-      if (!name?.trim() || name.trim() === frame.name) return
-      frame.name = name.trim()
+      const name = await askText({ title: view.t('frameRename'), value: frame.name })
+      if (!name || name === frame.name) return
+      frame.name = name
       await ask('frame.save', { frame })
       draw()
     },
@@ -681,7 +788,11 @@ function ctxActions() {
     },
     frameDelete: async (frame) => {
       const zh = view.lang === 'zh'
-      if (!confirm(zh ? `删除大框「${frame.name}」？框内节点与任务不受影响。` : `Delete box "${frame.name}"? Its nodes keep running.`)) return
+      const yes = await askConfirm({
+        title: view.t('frameDelete'),
+        message: zh ? `删除大框「${frame.name}」？框内节点与任务不受影响。` : `Delete box "${frame.name}"? Its nodes keep running.`,
+      })
+      if (!yes) return
       live.frames = live.frames.filter((f) => f.id !== frame.id)
       await ask('frame.delete', { id: frame.id })
       draw()

@@ -219,7 +219,7 @@ export function renderTemplates() {
       del.title = view.t('tplDelete')
       del.addEventListener('click', async (e) => {
         e.stopPropagation()
-        if (!confirm(view.t('tplDeleteConfirm', template.name))) return
+        if (!(await askConfirm({ title: view.t('tplDelete'), message: view.t('tplDeleteConfirm', template.name) }))) return
         const answer = await ask('canvas.templateDelete', { id: template.id })
         if (answer?.ok) {
           live.templates = live.templates.filter((t) => t.id !== template.id)
@@ -623,7 +623,7 @@ export function openDrawer(nodeId) {
   }
   extra(view.t('saveGroup'), 'ghost', async () => {
     const members = sel.nodes.has(node.id) && sel.nodes.size > 1 ? [...sel.nodes] : [node.id]
-    const name = prompt(`${view.t('saveGroup')}:`, node.name)
+    const name = await askText({ title: view.t('saveGroup'), value: node.name })
     if (!name) return
     pushHistory()
     const answer = await ask('canvas.groupSave', { name, members })
@@ -1157,6 +1157,101 @@ export function openEdgeDetail(detail) {
   drawer.append(btns)
 }
 
+/** In-panel text input（Orca 的 webview 屏蔽了 window.prompt，必须自绘对话框）.
+ *  Resolves to the trimmed text, or null on cancel. */
+export function askText({ title, hint = '', value = '', placeholder = '', okLabel, multiline = false }) {
+  return new Promise((resolve) => {
+    const modal = $('modal')
+    const card = $('modalCard')
+    modal.hidden = false
+    const field = multiline
+      ? `<textarea id="askText" rows="4" placeholder="${esc(placeholder)}">${esc(value)}</textarea>`
+      : `<input id="askText" type="text" placeholder="${esc(placeholder)}" value="${esc(value)}" />`
+    card.innerHTML = `
+      <h3>${esc(title)}</h3>
+      ${hint ? `<p style="color:var(--orca-muted-foreground);font-size:12px">${esc(hint)}</p>` : ''}
+      ${field}
+      <div class="modal-actions">
+        <button class="ghost" id="fCancel">${esc(view.t('cancel'))}</button>
+        <button class="primary" id="fOk">${esc(okLabel ?? view.t('ok'))}</button>
+      </div>`
+    const done = (v) => {
+      modal.hidden = true
+      modal.onclick = null
+      resolve(v)
+    }
+    card.querySelector('#fCancel').addEventListener('click', () => done(null))
+    modal.onclick = (e) => {
+      if (e.target === modal) done(null)
+    }
+    const input = card.querySelector('#askText')
+    card.querySelector('#fOk').addEventListener('click', () => done(input.value.trim()))
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !multiline) done(input.value.trim())
+    })
+    input.focus()
+    input.select?.()
+  })
+}
+
+/** In-panel choice list（同 askText：原生对话框在 webview 里不可用）.
+ *  Resolves to the picked index, or null on cancel. */
+export function askChoice({ title, hint = '', options }) {
+  return new Promise((resolve) => {
+    const modal = $('modal')
+    const card = $('modalCard')
+    modal.hidden = false
+    card.innerHTML = `
+      <h3>${esc(title)}</h3>
+      ${hint ? `<p style="color:var(--orca-muted-foreground);font-size:12px">${esc(hint)}</p>` : ''}
+      <div class="ask-choices"></div>
+      <div class="modal-actions"><button class="ghost" id="fCancel">${esc(view.t('cancel'))}</button></div>`
+    const done = (i) => {
+      modal.hidden = true
+      modal.onclick = null
+      resolve(i)
+    }
+    const wrap = card.querySelector('.ask-choices')
+    options.forEach((opt, i) => {
+      const b = document.createElement('button')
+      b.className = i === 0 ? 'primary' : 'ghost'
+      b.textContent = opt
+      b.addEventListener('click', () => done(i))
+      wrap.append(b)
+    })
+    card.querySelector('#fCancel').addEventListener('click', () => done(null))
+    modal.onclick = (e) => {
+      if (e.target === modal) done(null)
+    }
+  })
+}
+
+/** In-panel confirm（webview 里 confirm 同样可能被屏蔽，一律自绘）. */
+export function askConfirm({ title, message, okLabel }) {
+  return new Promise((resolve) => {
+    const modal = $('modal')
+    const card = $('modalCard')
+    modal.hidden = false
+    card.innerHTML = `
+      <h3>${esc(title)}</h3>
+      <p style="color:var(--orca-muted-foreground);font-size:12px">${esc(message)}</p>
+      <div class="modal-actions">
+        <button class="ghost" id="fCancel">${esc(view.t('cancel'))}</button>
+        <button class="primary danger" id="fOk">${esc(okLabel ?? view.t('ok'))}</button>
+      </div>`
+    const done = (v) => {
+      modal.hidden = true
+      modal.onclick = null
+      resolve(v)
+    }
+    card.querySelector('#fCancel').addEventListener('click', () => done(false))
+    card.querySelector('#fOk').addEventListener('click', () => done(true))
+    modal.onclick = (e) => {
+      if (e.target === modal) done(false)
+    }
+  })
+}
+
 /** Required-content prompt for an edge（需求 5）. Resolves to the saved text, or null on cancel. */
 export function promptEdgeLabel(edge) {
   return new Promise((resolve) => {
@@ -1290,10 +1385,16 @@ export function buildCtxMenu(detail, actions) {
       null,
       { label: view.t('menuHide'), run: () => actions.remove(nodeId) }
     )
+    // 多选（框选）时：整组装进大框。
+    if (sel.nodes.size > 1) items.push(null, { label: view.t('frameAddToBox'), run: () => actions.addToBox() })
     showCtxMenu(clientX, clientY, items)
     return
   }
   // blank canvas（需求 1）: the menu leads, creation follows from it.
+  if (sel.nodes.size > 0) {
+    // 框选了节点 → 菜单第一项就是装进大框（对话框里挑现有框，或就地新建一个）。
+    items.push({ label: view.t('frameAddToBox'), run: () => actions.addToBox() }, null)
+  }
   items.push(
     { label: view.t('menuNewBot'), run: () => actions.create('bot', wx, wy) },
     { label: view.t('menuNewWt'), run: () => actions.create('worktree', wx, wy) },

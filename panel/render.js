@@ -863,6 +863,10 @@ minimap.addEventListener('pointerdown', (event) => {
 })
 
 // ---------- pointer ----------
+// 中键=平移：拦掉 Chromium 的中键自动滚动，否则按下中键会弹 autoscroll。
+canvas.addEventListener('mousedown', (event) => {
+  if (event.button === 1) event.preventDefault()
+})
 canvas.addEventListener('pointerdown', (event) => {
   canvas.focus()
   const rect = canvas.getBoundingClientRect()
@@ -937,12 +941,22 @@ canvas.addEventListener('pointerdown', (event) => {
     draw()
     return
   }
-  if (!event.shiftKey) {
+  // 左键空白=框选（用户要求）；平移改为 Space+左键 / 中键。
+  const wantPan = event.button === 1 || ui.space
+  if (event.button === 1) event.preventDefault()
+  if (!event.shiftKey && !wantPan) {
     sel.nodes.clear()
     sel.edges.clear()
     window.dispatchEvent(new Event('selection:changed'))
   }
-  drag = { mode: event.shiftKey ? 'marquee' : 'pan', px0: px, py0: py, wx0: w.x, wy0: w.y, wx1: w.x, wy1: w.y, cam0: { x: cam.x, y: cam.y } }
+  drag = {
+    mode: wantPan ? 'pan' : 'marquee',
+    px0: px, py0: py,
+    wx0: w.x, wy0: w.y, wx1: w.x, wy1: w.y,
+    cam0: { x: cam.x, y: cam.y },
+    // Shift 框选是追加：记住基线，每次 move 在基线上重算命中。
+    base: event.shiftKey && !wantPan ? new Set(sel.nodes) : new Set(),
+  }
   if (drag.mode === 'pan') canvas.classList.add('panning')
   draw()
 })
@@ -1012,7 +1026,7 @@ canvas.addEventListener('pointermove', (event) => {
     const x1 = Math.max(drag.wx0, drag.wx1)
     const y0 = Math.min(drag.wy0, drag.wy1)
     const y1 = Math.max(drag.wy0, drag.wy1)
-    sel.nodes.clear()
+    sel.nodes = new Set(drag.base ?? [])
     for (const id of live.order) {
       const node = live.nodes.get(id)
       if (!node || node._hidden) continue
@@ -1049,7 +1063,7 @@ canvas.addEventListener('pointermove', (event) => {
     hoverEdge = edge
     hoverHandle = overHandle
     ui.frameHover = nextHover
-    canvas.style.cursor = frameCursor(frame, frameHandleName) ?? (overHandle ? 'nwse-resize' : node ? (portAt(node, px, py) ? 'crosshair' : 'pointer') : edge ? 'pointer' : 'grab')
+    canvas.style.cursor = frameCursor(frame, frameHandleName) ?? (overHandle ? 'nwse-resize' : node ? (portAt(node, px, py) ? 'crosshair' : 'pointer') : edge ? 'pointer' : 'crosshair')
     draw()
   }
 })
@@ -1254,6 +1268,12 @@ canvas.addEventListener('contextmenu', (event) => {
   // A box's own chrome gets the 大框 menu; its blank interior is still plain canvas（框内空白
   // 可继续操作节点，框的菜单挂在标题栏/边线上）.
   const frame = node || edge ? null : frameAt(w.x, w.y)
+  // 右键未选中的节点 = 先单选它：菜单永远作用于「所右键的东西」，而不是旧选择。
+  if (node && !sel.nodes.has(node.id)) {
+    sel.nodes = new Set([node.id])
+    sel.edges.clear()
+    window.dispatchEvent(new Event('selection:changed'))
+  }
   if (edge) sel.edges = new Set([edge.id])
   window.dispatchEvent(new CustomEvent('canvas:context', { detail: { node: node?.id ?? null, edge: edge?.id ?? null, frame: frame?.id ?? null, wx: w.x, wy: w.y, clientX: event.clientX, clientY: event.clientY } }))
   draw()
