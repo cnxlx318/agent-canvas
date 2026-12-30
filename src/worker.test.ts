@@ -464,13 +464,48 @@ test('built-in templates delete as hidden and restore; any template takes a dele
   await worker.deactivate()
 })
 
-test('bot.registry lists the whole Orca roster even when the canvas has no bot nodes', async () => {
+test('canvas.catalog lists Orca bots and sessions with bound flags, from Orca not the canvas', async () => {
+  fixture()
+  const worker = await mountWorker(main, {
+    host: mockHost({
+      storage: {},
+      settings: { notifyOnAttention: false },
+      results: { 'agent.listSessions': { sessions: [
+        { sessionId: 's1', agent: 'omp', title: '下游任务', workspaceId: 'wt-2', hostId: 'local', branch: null, createdAt: 1, updatedAt: 5, messageCount: 3, totalTokens: 10, running: true },
+        { sessionId: 's0', agent: 'omp', title: '旧会话', workspaceId: 'wt-2', hostId: 'local', branch: null, createdAt: 0, updatedAt: 1, messageCount: 1, totalTokens: 2, running: false },
+      ], truncated: false } },
+    }),
+  })
+  // 新画布：一个节点都没摆过；「从已创建中选取」必须直接拿到 Orca 的 Bot 名册与会话。
+  const cat = await worker.request('canvas.catalog', {})
+  assert.equal(cat.ok, true)
+  assert.deepEqual(cat.bots.map((b) => b.id), ['bot:审查员'], '名册来自 orca bot list，不来自画布节点')
+  assert.equal(cat.bots[0].bound, false)
+  assert.deepEqual(cat.sessions.map((s) => s.id), ['wt-2'], '会话按 workspace 归并，一个工作区一条')
+  await worker.deactivate()
+})
+
+test('binding model: unbind takes an Orca node off the canvas (Orca untouched); rebind brings it back', async () => {
   fixture()
   const worker = await mountWorker(main, { host: host() })
-  // 新画布：一个节点都没摆过；对话框的「从已创建中选取」必须仍能拿到 Orca 的 bot 名册。
-  const reg = await worker.request('bot.registry', {})
-  assert.equal(reg.ok, true)
-  assert.deepEqual(reg.bots.map((b) => b.name), ['审查员'], '名册来自 orca bot list，不来自画布节点')
+  const first = await state(worker)
+  const seeded = first.snapshot.nodes.map((n) => n.id).sort()
+  assert.ok(seeded.includes('wt-3'), 'first run seeds the visible nodes as legacy-bound (old boards keep their nodes)')
+  // 解绑：画布消失。mock CLI 是 no-op 失败桩，若解绑试图删 Orca 会留下失败调用痕迹。
+  const unbound = await worker.request('node.unbind', { id: 'wt-3' })
+  assert.equal(unbound.ok, true)
+  const after = await state(worker)
+  assert.ok(!after.snapshot.nodes.some((n) => n.id === 'wt-3'), '解绑后从画布消失')
+  assert.equal(after.snapshot.nodes.length, seeded.length - 1, '其余节点不受影响')
+  const again = await worker.request('node.unbind', { id: 'wt-3' })
+  assert.equal(again.ok, false, '重复解绑给出理由而不是假装成功')
+  // 重新接入：绑定后回到画布，位置按接入点记。
+  const bound = await worker.request('node.bind', { id: 'wt-3', x: 5, y: 6 })
+  assert.equal(bound.ok, true)
+  const withBound = await state(worker)
+  assert.ok(withBound.snapshot.nodes.some((n) => n.id === 'wt-3'), '绑定后节点回到画布')
+  assert.deepEqual(withBound.layout['wt-3'], { x: 5, y: 6 }, '接入位置被记住')
+  assert.deepEqual(withBound.snapshot.nodes.map((n) => n.id).sort(), seeded, '往返后节点集与初始一致')
   await worker.deactivate()
 })
 

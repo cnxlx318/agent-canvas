@@ -1460,7 +1460,9 @@ export function buildCtxMenu(detail, actions) {
       { label: view.t('menuFontDown'), run: () => actions.font(nodeId, -1) },
       { label: view.t('menuCopy'), run: () => actions.copy(nodeId) },
       null,
-      { label: view.t('menuHide'), run: () => actions.remove(nodeId) }
+      { label: view.t('menuHide'), run: () => actions.remove(nodeId) },
+      // 绑定模型：解绑=从画布移除，Orca 里的会话原样保留（区别于隐藏/删除）。
+      { label: view.t('unbindMenu'), run: () => actions.unbind(nodeId) }
     )
     // 多选（框选）时：整组装进项目框或群聊框。
     if (sel.nodes.size > 1) items.push(null,
@@ -1637,6 +1639,10 @@ export async function openCreate(template, at, kind, prefill) {
       <button data-src="new" aria-pressed="false">${esc(view.t('pickNew'))}</button>
     </div>
     <div id="rowBotPick" hidden>
+      <div class="seg" id="bindScopeSeg" role="group">
+        <button data-scope="unbound" aria-pressed="true">${esc(view.t('bindFilterUnbound'))}</button>
+        <button data-scope="bound" aria-pressed="false">${esc(view.t('bindFilterBound'))}</button>
+      </div>
       <label>${esc(view.t('pickBot'))}</label>
       <select id="fBotPick"></select>
     </div>
@@ -1665,10 +1671,11 @@ export async function openCreate(template, at, kind, prefill) {
     </div>`
   kind = kind ?? 'bot'
   const seg = card.querySelectorAll('[data-kind]')
-  // Bot 名册直接读 Orca（bot.registry）：画布上没摆过 bot 的板子以前永远显示「还没有 Bot」。
-  const reg = await ask('bot.registry', {})
-  const roster = reg?.ok ? reg.bots : []
-  if (reg && !reg.ok && reg.reason) toast(String(reg.reason), true)
+  // 目录直接读 Orca（canvas.catalog：Bot+会话，带 bound 标记）：绑定模型下未绑定的
+  // Orca 会话不上画布，要在这里选「未绑定」视图接入；「已绑定」视图看已在画布上的。
+  const cat = await ask('canvas.catalog', {})
+  if (cat && !cat.ok && cat.reason) toast(String(cat.reason), true)
+  const catalog = cat?.ok ? cat : { bots: [], sessions: [] }
   const rows = {
     name: card.querySelector('#rowName'),
     purpose: card.querySelector('#rowPurpose'),
@@ -1681,11 +1688,28 @@ export async function openCreate(template, at, kind, prefill) {
     botSeg: card.querySelector('#botPickSeg'),
   }
   // 名册为空 → 直接进「创建全新 Bot」，别让空下拉挡路。
-  let botSource = roster.length ? 'existing' : 'new'
+  let botSource = catalog.bots.length + catalog.sessions.length > 0 ? 'existing' : 'new'
+  let bindScope = 'unbound'
   const botPick = card.querySelector('#fBotPick')
-  botPick.innerHTML = roster.length
-    ? roster.map((b) => `<option value="${esc(b.name)}">${esc(b.name)}${b.agent ? ` — ${esc(b.agent)}` : ''}</option>`).join('')
-    : `<option value="">${esc(view.t('noBotsYet'))}</option>`
+  const fillPick = () => {
+    const want = bindScope === 'unbound'
+    const bots = catalog.bots.filter((b) => want ? !b.bound : b.bound)
+    const sessions = catalog.sessions.filter((s) => want ? !s.bound : s.bound)
+    const groups = []
+    if (bots.length) groups.push(`<optgroup label="${esc(view.t('bindGroupBots'))}">${bots
+      .map((b) => `<option value="${esc(b.id)}" data-kind="bot" data-name="${esc(b.name)}">${esc(b.name)}${b.agent ? ` — ${esc(b.agent)}` : ''}${bindScope === 'bound' ? ' ' + esc(view.t('boundTag')) : ''}</option>`).join('')}</optgroup>`)
+    if (sessions.length) groups.push(`<optgroup label="${esc(view.t('bindGroupSessions'))}">${sessions
+      .map((s) => `<option value="${esc(s.id)}" data-kind="session" data-name="${esc(s.name)}">${esc(s.name)} — ${esc(s.agent)}${s.running ? ' ●' : ''}${bindScope === 'bound' ? ' ' + esc(view.t('boundTag')) : ''}</option>`).join('')}</optgroup>`)
+    botPick.innerHTML = groups.length
+      ? groups.join('')
+      : `<option value="">${esc(view.t(bindScope === 'unbound' ? 'bindNoneUnbound' : 'bindNoneBound'))}</option>`
+  }
+  card.querySelectorAll('#bindScopeSeg [data-scope]').forEach((b) => b.addEventListener('click', () => {
+    bindScope = b.dataset.scope
+    card.querySelectorAll('#bindScopeSeg [data-scope]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
+    fillPick()
+  }))
+  fillPick()
   const sync = () => {
     seg.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.kind === kind)))
     // 来源切换的高亮也要跟着走：以前点了「创建全新 Bot」高亮永远卡在「从已创建中选取」，看着像按钮坏了。
@@ -1743,20 +1767,23 @@ export async function openCreate(template, at, kind, prefill) {
     const name = card.querySelector('#fName').value.trim()
     const purpose = card.querySelector('#fPurpose').value.trim()
     if (kind === 'bot' && botSource === 'existing') {
-      const picked = card.querySelector('#fBotPick').value
+      const opt = card.querySelector('#fBotPick').selectedOptions[0]
+      const picked = opt?.value
       if (!picked) {
-        toast(view.lang === 'zh' ? '请选择要接入画布的 Bot' : 'pick a bot to bring into the canvas', true)
+        toast(view.lang === 'zh' ? '请选择要接入画布的 Bot 或会话' : 'pick a bot or session to bring into the canvas', true)
         return
       }
+      const label = opt.dataset.name || picked
       const okBtn2 = card.querySelector('#fOk')
       okBtn2.disabled = true
       okBtn2.textContent = '…'
-      const adopted = await ask('node.create', { kind: 'bot', existingBot: picked, x: positions.x, y: positions.y })
+      // 接入=绑定：id 已是画布节点 id（bot:<名> 或 <workspaceId>），worker 落绑定表后刷新即出现。
+      const adopted = await ask('node.bind', { id: picked, x: positions.x, y: positions.y })
       okBtn2.disabled = false
       okBtn2.textContent = view.t('create')
       if (adopted?.ok) {
         close()
-        toast(view.t('botAdopted', picked))
+        toast(view.t('botAdopted', label))
         await window.__canvasRefresh?.()
       } else if (adopted?.reason) toast(String(adopted.reason), true)
       return

@@ -48,6 +48,9 @@ const K_BOARDS = 'boards'
 const K_NODE_TEMPLATES = 'nodeTemplates'
 /** 被删除的内置模板 id（内置模板不可真删，删除=从列表隐藏；全局键，不分画布）。 */
 const K_HIDDEN_TPLS = 'hiddenTemplates'
+/** 绑定表：只有绑定过的 Orca 节点才出现在画布上。'canvas:<id>'=画布创建的（自动绑定），
+ *  '<id>'=从 Orca 侧「接入」的。来源是 Orca 的节点没绑定 → 不上画布（需求：双向隔离）。 */
+const K_BINDINGS = 'nodeBindings'
 /** Board file content: the boardId rides in the file itself so the editor frame (which cannot
  *  see its own file path) can read it back through orca.document and ask for its own board. */
 function boardFileText(boardId: string): string {
@@ -431,6 +434,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     nodeTemplates: {} as Record<string, string>,
     /** 被删除的内置模板 id：内置删不掉，删除=隐藏，可一键恢复。 */
     hiddenTpls: [] as string[],
+    /** node id → 'canvas' | 'adopt' | 'legacy'。null=本画布还没种子过（首次运行）。
+     *  只有绑定过的 Orca 节点出现在画布上；画布创建的节点自动绑定。 */
+    bindings: null as Record<string, string> | null,
   }
 
   async function audit(action: string, detail: string): Promise<void> {
@@ -465,7 +471,22 @@ function k(base: string): string {
     const nt = await orca.storage.get(K_NODE_TEMPLATES)
     store.nodeTemplates = nt && typeof nt === 'object' && !Array.isArray(nt) ? (nt as Record<string, string>) : {}
     store.hiddenTpls = await loadArray<string>(orca, K_HIDDEN_TPLS)
+    const rb = await orca.storage.get(k(K_BINDINGS))
+    store.bindings = rb && typeof rb === 'object' && !Array.isArray(rb) ? (rb as Record<string, string>) : null
     await mergeStrandedCatalogEntries()
+  }
+
+  /** 绑定表落盘（按画布键）。 */
+  async function persistBindings(): Promise<void> {
+    await orca.storage.set(k(K_BINDINGS), jsonSafe(store.bindings ?? {}))
+  }
+
+  /** 绑定一个节点（画布创建=自动调用；Orca 侧节点走 node.bind「接入」）。 */
+  async function bindNode(nodeId: string, kind: 'canvas' | 'adopt'): Promise<void> {
+    store.bindings ??= {}
+    if (store.bindings[nodeId] != null) return
+    store.bindings[nodeId] = kind
+    await persistBindings()
   }
 
   /** One merge per worker session: 模板/流程/分组 used to be board-namespaced (a bug — the
@@ -674,6 +695,27 @@ function k(base: string): string {
     // board's id stays; everything else is hidden here (it lives on the main board).
     if (store.boardId !== MAIN_BOARD_ID) {
       snapshot.nodes = snapshot.nodes.filter((n) => n.template === store.boardId)
+    }
+    // 绑定模型（需求）：画布只显示「绑定过」的节点。首次运行把当时显示着的种子为 legacy
+    // （老画布不清空）；此后 Orca 侧新建的会话不再自动上画布，画布创建的节点自动绑定。
+    if (store.bindings === null) {
+      const seed: Record<string, string> = {}
+      for (const n of snapshot.nodes) seed[n.id] = 'legacy'
+      store.bindings = seed
+      await persistBindings()
+    } else {
+      const bound = store.bindings
+      let rebound = false
+      // 画布发出的创建卡被确认后：占位 offer 换成真 bot 节点，绑定关系跟过去。
+      for (const offer of store.offers) {
+        const botId = `bot:${offer.name}`
+        if (bound[botId] == null && bound[`offer:${offer.key}`] != null && aliveNames.has(offer.name)) {
+          bound[botId] = bound[`offer:${offer.key}`]
+          rebound = true
+        }
+      }
+      if (rebound) await persistBindings()
+      snapshot.nodes = snapshot.nodes.filter((n) => bound[n.id] != null)
     }
     const liveIds = new Set(snapshot.nodes.map((n) => n.id))
     snapshot.edges = snapshot.edges.filter((e) => liveIds.has(e.from) && liveIds.has(e.to))
@@ -962,6 +1004,10 @@ function k(base: string): string {
     delete store.views[nodeId]
     delete store.notes[nodeId]
     delete store.nodeTemplates[nodeId]
+    if (store.bindings && store.bindings[nodeId] != null) {
+      delete store.bindings[nodeId]
+      await persistBindings()
+    }
     store.groups = store.groups.map((g) => ({ ...g, members: g.members.filter((m) => m !== nodeId) }))
     for (const f of store.frames) f.members = (f.members ?? []).filter((m) => m !== nodeId)
     await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
@@ -1318,23 +1364,9 @@ function k(base: string): string {
     return { ok: false, reason: '需要提供本地路径或 Git 地址' }
   })
 
-  orca.panels.handle('node.create', async ({ kind, name, purpose, agent, projectId, hostId, template, existingBot, x, y }) => {
+  orca.panels.handle('node.create', async ({ kind, name, purpose, agent, projectId, hostId, template, x, y }) => {
     await ensureLoaded()
     const key = `of_${Date.now().toString(36)}`
-    if (kind === 'bot' && existingBot) {
-      // Adopt an existing bot as a canvas node: it already lives in Orca, so the node points at
-      // it directly and the avatar/name stay two-way synced through bot.json + bot list.
-      const r = await testHooks.deps.run<{ bots?: BotRow[] }>(['bot', 'list'], 20_000)
-      const hit = r.ok ? (r.result.bots ?? []).find((b) => b.name === existingBot) : undefined
-      if (!hit) return { ok: false, reason: `找不到 Bot「${existingBot}」，请刷新后重试` }
-      if (x != null && y != null) {
-        store.layout[`bot:${hit.name}`] = { x, y }
-        await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
-      }
-      await audit('bot.adopt', existingBot)
-      scheduleRefresh()
-      return { ok: true }
-    }
     if (kind === 'bot') {
       // Creation stays in Orca's own flow: the create card is posted and the person confirms
       // it there. The canvas only marks the pending offer at the drop position (doc §6 权限沿用).
@@ -1370,6 +1402,8 @@ function k(base: string): string {
         store.nodeTemplates[`offer:${key}`] = `tpl-${template}`
         await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
       }
+      // 画布创建的节点自动绑定（确认后占位换成真 bot 时绑定关系跟着迁移）。
+      await bindNode(`offer:${key}`, 'canvas')
       await audit('bot.create-offer', `${name}（等待确认）`)
       scheduleRefresh()
       return { ok: true, pendingCard: true, key }
@@ -1390,6 +1424,8 @@ function k(base: string): string {
       store.nodeTemplates[worktreeId] = `tpl-${template}`
       await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
     }
+    // 画布建的 Git 任务自动绑定：Orca 里对应的会话就此出现在画布上。
+    if (worktreeId) await bindNode(worktreeId, 'canvas')
     await audit('worktree.create', `${name}${agent ? ` @ ${agent}` : ''}`)
     scheduleRefresh()
     return { ok: true, worktreeId }
@@ -1536,16 +1572,79 @@ function k(base: string): string {
     return { ok: true, agents }
   })
 
-  /** The whole Orca bot roster for the create form's 从已创建中选取 — read live, never from the
-   *  canvas node list: on a template board (or a fresh canvas) no bot has been dropped yet, so
-   *  the old node-derived list there was always empty. */
-  orca.panels.handle('bot.registry', async () => {
+  /** 从已创建中选取的目录：Orca 侧的 Bot 与会话（agent.listSessions 按 workspace 归并），
+   *  每条带 bound 标记（已绑定=已在画布上）。绑定模型下，未绑定的 Orca 会话不上画布，
+   *  要显式接入（node.bind）才出现。读的是 Orca 实时数据，不是画布节点列表。 */
+  orca.panels.handle('canvas.catalog', async () => {
+    await ensureLoaded()
+    const bound = store.bindings ?? {}
     const bots = await testHooks.deps.botList()
-    if (bots === null) return { ok: false, reason: 'orca bot list 不可用', bots: [] }
+    if (bots === null) return jsonSafe({ ok: false, reason: 'orca bot list 不可用', bots: [], sessions: [] })
+    // 会话按 workspace 归并：一个工作区一个可接入节点（id 就是画布节点 id）。
+    type SessionRow = { sessionId: string; agent: string; title: string; workspaceId: string | null; updatedAt: number; running: boolean }
+    let sessions: SessionRow[] = []
+    try {
+      sessions = (await orca.host.call('agent.listSessions', { limit: 200 }))?.sessions ?? []
+    } catch {
+      sessions = [] // 老宿主/无权限：目录只剩 Bot 一项可接入
+    }
+    const byWs = new Map<string, SessionRow>()
+    for (const s of sessions) {
+      if (!s.workspaceId) continue
+      const cur = byWs.get(s.workspaceId)
+      if (!cur || s.updatedAt > cur.updatedAt) byWs.set(s.workspaceId, s)
+    }
     return jsonSafe({
       ok: true,
-      bots: bots.map((b) => ({ name: b.name, agent: b.agent ?? null, specialty: (b.specialty ?? '').slice(0, 80) })),
+      bots: bots.map((b) => ({
+        id: `bot:${b.name}`,
+        name: b.name,
+        agent: b.agent ?? null,
+        specialty: (b.specialty ?? '').slice(0, 80),
+        bound: bound[`bot:${b.name}`] != null,
+      })),
+      sessions: [...byWs.values()].map((s) => ({
+        id: s.workspaceId as string,
+        name: s.title || s.workspaceId!,
+        agent: s.agent,
+        updatedAt: s.updatedAt,
+        running: s.running,
+        bound: bound[s.workspaceId!] != null,
+      })),
     })
+  })
+
+  /** 把 Orca 侧的 Bot/会话接入画布（=绑定）。已绑定的直接返回 ok（幂等）。
+   *  id 是画布节点 id（bot:<名> 或 <workspaceId>）；存在性由调用方的 canvas.catalog 保证。 */
+  orca.panels.handle('node.bind', async ({ id, x, y }) => {
+    await ensureLoaded()
+    if (!id) return { ok: false, reason: '缺少节点 id' }
+    if ((store.bindings ?? {})[id] == null) {
+      await bindNode(id, 'adopt')
+      if (x != null && y != null) {
+        store.layout[id] = { x, y }
+        await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
+      }
+      await audit('node.bind', `接入 ${id}`)
+      scheduleRefresh()
+    }
+    return { ok: true }
+  })
+
+  /** 解除绑定：节点从画布消失，Orca 里的会话/Bot 原样保留。 */
+  orca.panels.handle('node.unbind', async ({ id }) => {
+    await ensureLoaded()
+    if ((store.bindings ?? {})[id] == null) return { ok: false, reason: '该节点没有绑定记录' }
+    delete (store.bindings ?? {})[id]
+    delete store.layout[id]
+    // 以后再绑回来不该被旧的"隐藏"状态挡住。
+    store.hidden = store.hidden.filter((h) => h !== id)
+    await persistBindings()
+    await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
+    await orca.storage.set(k(K_HIDDEN), jsonSafe(store.hidden))
+    await audit('node.unbind', `解绑 ${id}（Orca 侧不受影响）`)
+    scheduleRefresh()
+    return { ok: true }
   })
 
   // The model / effort actually saved for a bot: Orca stages the pick on the bot's session
@@ -1642,6 +1741,8 @@ function k(base: string): string {
       if (!r.ok) continue // one failed member must not abort the whole flow
       store.offers.push({ key, name: member.name, purpose: member.purpose ?? flow.purpose, agent: member.agent ?? null, createdAt: Date.now() })
       store.layout[`offer:${key}`] = { x: x + (i % 3) * 260, y: y + Math.floor(i / 3) * 170 }
+      // 画布放下的流程成员同样自动绑定。
+      await bindNode(`offer:${key}`, 'canvas')
       created++
     }
     if (created === 0) return { ok: false, created: 0, reason: '未能发出任何创建卡片，请确认 Orca 正在运行' }

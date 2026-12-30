@@ -91,13 +91,26 @@ declare module 'orca' {
         projectId?: string
         hostId?: string
         template?: string
-        /** Existing bot to adopt as a canvas node (pick-from-existing flow). */
-        existingBot?: string
         x?: number
         y?: number
       }
       output: { ok: boolean; reason?: string; worktreeId?: string; pendingCard?: boolean; key?: string }
     }
+    /** 绑定目录：Orca 侧的 Bot 与会话（按 workspace 归并），每条带 bound（已绑定=在画布上）。
+     *  绑定模型：画布创建的自动绑定；Orca 侧创建的默认不上画布，须 node.bind 接入。 */
+    'canvas.catalog': {
+      input: Record<string, never>
+      output: {
+        ok: boolean
+        reason?: string
+        bots: { id: string; name: string; agent: string | null; specialty: string; bound: boolean }[]
+        sessions: { id: string; name: string; agent: string; updatedAt: number; running: boolean; bound: boolean }[]
+      }
+    }
+    /** 把 Orca 侧的 Bot/会话接入画布（绑定）；id=画布节点 id（bot:<名> 或 <workspaceId>）。 */
+    'node.bind': { input: { id: string; x?: number; y?: number }; output: { ok: boolean; reason?: string } }
+    /** 解绑：节点从画布消失，Orca 侧会话/Bot 保留。 */
+    'node.unbind': { input: { id: string }; output: { ok: boolean; reason?: string } }
     /** Re-run a node: resume its last session, or start a fresh agent turn in its workspace. */
     'node.rerun': { input: { nodeId: string; mode: 'self' | 'downstream' }; output: { ok: boolean; reason?: string; queued?: string[] } }
     /** P1-12 trigger editor: schedule an automation for the node's workspace (Orca Automations). */
@@ -146,8 +159,6 @@ declare module 'orca' {
     'agent.current': { input: { nodeId: string }; output: { ok: boolean; model?: string; effort?: string; reason?: string } }
     /** Agents installed on this machine (live read; the picker offers exactly these). */
     'agent.installed': { input: Record<string, never>; output: { ok: boolean; agents: string[]; reason?: string } }
-    /** The whole Orca bot roster (create form's 从已创建中选取; never derived from canvas nodes). */
-    'bot.registry': { input: Record<string, never>; output: { ok: boolean; bots: { name: string; agent: string | null; specialty: string }[]; reason?: string } }
     /** Change the model / effort: Bot uses `bot set` (future chats + automations, chats switch
      *  on their next turn); a plain agent is relaunched with the new model. */
     'agent.modelSet': { input: { nodeId: string; model?: string; effort?: string; agent?: string }; output: { ok: boolean; reason?: string } }

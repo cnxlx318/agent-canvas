@@ -698,6 +698,16 @@ function ctxActions() {
         toast(view.t('hideConfirm', node.name), true)
       } else if (answer?.reason) toast(String(answer.reason), true)
     },
+    // 解绑：节点离开画布（连绑定表一起删），Orca 里的会话/Bot 原样保留。
+    unbind: async (id) => {
+      const node = live.nodes.get(id)
+      if (!node) return
+      const answer = await ask('node.unbind', { id })
+      if (answer?.ok) {
+        toast(view.t('unbindDone', node.name))
+        await window.__canvasRefresh?.()
+      } else if (answer?.reason) toast(String(answer.reason), true)
+    },
     deleteEdge: async () => {
       const ids = [...sel.edges]
       if (ids.length === 0) return
