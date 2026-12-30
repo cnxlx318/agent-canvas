@@ -593,16 +593,17 @@ function placeNodesIntoFrame(frame, ids) {
   }
 }
 
-// 框选后右键：把所选节点装进大框（现有框里挑一个，或就地新建一个把它们圈进去）。
-async function addToBoxSelection() {
-  const zh = view.lang === 'zh'
+// 框选后右键：加入项目大框 / 加入群聊大框。对话框只列同类型现有框，末尾一项就地新建。
+async function addToBoxSelection(kind) {
   const ids = [...sel.nodes]
   if (ids.length === 0) return
-  const options = [...live.frames.map((f) => f.name), zh ? '＋ 新建大框并放入' : '＋ New box for them']
-  const pick = await askChoice({ title: view.t('framePickTitle'), hint: live.frames.length === 0 ? view.t('framePickNone') : '', options })
+  const sameKind = live.frames.filter((f) => (f.kind === 'group' ? 'group' : 'project') === kind)
+  const newLabel = kind === 'group' ? view.t('frameNewGroup') : view.t('frameNewProject')
+  const options = [...sameKind.map((f) => f.name), newLabel]
+  const pick = await askChoice({ title: view.t('framePickTitle'), hint: sameKind.length === 0 ? view.t('framePickNone') : '', options })
   if (pick === null) return
-  if (pick === options.length - 1) return newBoxFromSelection(ids)
-  const frame = live.frames[pick]
+  if (pick === options.length - 1) return newBoxFromSelection(ids, kind)
+  const frame = sameKind[pick]
   if (!frame) return
   pushHistory()
   placeNodesIntoFrame(frame, ids)
@@ -613,10 +614,10 @@ async function addToBoxSelection() {
 }
 
 /** New box sized to the selection, snapped tight around it（新建大框并放入所选节点）. */
-async function newBoxFromSelection(ids) {
+async function newBoxFromSelection(ids, kind = 'project') {
   const zh = view.lang === 'zh'
   if (ids.length === 0) return
-  const name = await askText({ title: zh ? '大框名称' : 'box name', value: zh ? '大框' : 'Box' })
+  const name = await askText({ title: zh ? '大框名称' : 'box name', value: kind === 'group' ? (zh ? '群聊' : 'Group') : (zh ? '项目' : 'Box') })
   if (name === null) return
   let x0 = Infinity
   let y0 = Infinity
@@ -636,8 +637,8 @@ async function newBoxFromSelection(ids) {
   const pad = 40
   const frame = {
     id: `fr_${Date.now().toString(36)}`,
-    kind: 'project',
-    name: name || (zh ? '大框' : 'Box'),
+    kind,
+    name: name || (kind === 'group' ? (zh ? '群聊' : 'Group') : (zh ? '项目' : 'Box')),
     x: Math.round(x0 - pad),
     y: Math.round(y0 - pad),
     w: Math.max(240, Math.round(x1 - x0 + pad * 2)),
@@ -726,7 +727,8 @@ function ctxActions() {
         draw()
       } else if (answer?.reason) toast(String(answer.reason), true)
     },
-    addToBox: () => addToBoxSelection(),
+    addToProjectBox: () => addToBoxSelection('project'),
+    addToGroupBox: () => addToBoxSelection('group'),
     frameNewTask: (frame) => {
       // 项目框里建任务: the create form opens with this box's project preselected（框内建任务）.
       openCreate(null, { x: frame.x + 24, y: frame.y + 24 }, 'worktree', { projectName: frame.project ?? undefined })
@@ -790,7 +792,7 @@ function ctxActions() {
       const zh = view.lang === 'zh'
       const yes = await askConfirm({
         title: view.t('frameDelete'),
-        message: zh ? `删除大框「${frame.name}」？框内节点与任务不受影响。` : `Delete box "${frame.name}"? Its nodes keep running.`,
+        message: zh ? `解组大框「${frame.name}」？框内节点与任务不受影响，只是不再被框住。` : `Ungroup "${frame.name}"? Its nodes keep running; they just leave the box.`,
       })
       if (!yes) return
       live.frames = live.frames.filter((f) => f.id !== frame.id)

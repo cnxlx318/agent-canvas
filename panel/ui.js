@@ -1385,15 +1385,21 @@ export function buildCtxMenu(detail, actions) {
       null,
       { label: view.t('menuHide'), run: () => actions.remove(nodeId) }
     )
-    // 多选（框选）时：整组装进大框。
-    if (sel.nodes.size > 1) items.push(null, { label: view.t('frameAddToBox'), run: () => actions.addToBox() })
+    // 多选（框选）时：整组装进项目框或群聊框。
+    if (sel.nodes.size > 1) items.push(null,
+      { label: view.t('frameAddToProject'), run: () => actions.addToProjectBox() },
+      { label: view.t('frameAddToGroup'), run: () => actions.addToGroupBox() })
     showCtxMenu(clientX, clientY, items)
     return
   }
   // blank canvas（需求 1）: the menu leads, creation follows from it.
   if (sel.nodes.size > 0) {
-    // 框选了节点 → 菜单第一项就是装进大框（对话框里挑现有框，或就地新建一个）。
-    items.push({ label: view.t('frameAddToBox'), run: () => actions.addToBox() }, null)
+    // 框选了节点 → 菜单顶部先给「加入大框」两项（对话框里挑同类型现有框，或就地新建）。
+    items.push(
+      { label: view.t('frameAddToProject'), run: () => actions.addToProjectBox() },
+      { label: view.t('frameAddToGroup'), run: () => actions.addToGroupBox() },
+      null
+    )
   }
   items.push(
     { label: view.t('menuNewBot'), run: () => actions.create('bot', wx, wy) },
