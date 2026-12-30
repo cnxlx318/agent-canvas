@@ -26,8 +26,6 @@ export function applyI18n() {
   $('btnNew').textContent = `＋ ${view.t('create')}`
   $('btnRefresh').title = `${view.t('refresh')} F5`
   $('btnHelp').title = `${view.t('help')} ?`
-  $('btnPage').title = view.t('openPage')
-  $('btnPageText').textContent = view.t('openPageShort')
   $('btnMax').title = view.t('maximize')
   const fullOn = document.getElementById('app')?.classList.contains('canvas-full')
   $('btnFull').title = view.t(fullOn ? 'exitFullscreen' : 'fullscreen')
@@ -1558,7 +1556,9 @@ export function buildCtxMenu(detail, actions) {
       null,
       { label: view.t('menuHide'), run: () => actions.remove(nodeId) },
       // 绑定模型：解绑=从画布移除，Orca 里的会话原样保留（区别于隐藏/删除）。
-      { label: view.t('unbindMenu'), run: () => actions.unbind(nodeId) }
+      { label: view.t('unbindMenu'), run: () => actions.unbind(nodeId) },
+      // 真删除：工作区走 orca worktree rm（连带 Orca 任务）；占位只清记录；Bot 交回 Orca 删。
+      { label: view.t('menuPurge'), danger: true, run: () => actions.purge(nodeId) }
     )
     // 多选（框选）时：整组装进项目框或群聊框；也能只对选中做局部排布。
     if (sel.nodes.size > 1) items.push(null,

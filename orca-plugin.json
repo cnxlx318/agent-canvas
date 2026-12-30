@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "agent-canvas",
   "name": "无限画布",
-  "version": "0.1.74",
+  "version": "0.1.75",
   "description": "节点式无限画布：Bot 任务的创建、依赖编排、运行状态观察与待办就地处理，支持全屏。",
   "author": {
     "name": "cnxlx318"
@@ -59,20 +59,12 @@
       {
         "id": "agent-canvas.refresh",
         "title": "无限画布：刷新画布状态"
-      },
-      {
-        "id": "agent-canvas.openPage",
-        "title": "无限画布：在编辑区打开整页画布"
       }
     ],
     "keybindings": [
       {
         "command": "agent-canvas.refresh",
         "key": "Mod+Alt+J"
-      },
-      {
-        "command": "agent-canvas.openPage",
-        "key": "Mod+Alt+F"
       }
     ],
     "events": [
@@ -93,14 +85,6 @@
         "tone": "neutral",
         "tooltip": "无限画布：需要你处理的事项",
         "command": "agent-canvas.refresh"
-      },
-      {
-        "id": "open-page",
-        "icon": "blocks",
-        "tone": "accent",
-        "tooltip": "无限画布：打开整页画布（Ctrl+Alt+F）",
-        "command": "agent-canvas.openPage",
-        "alignment": "left"
       }
     ],
     "settings": [

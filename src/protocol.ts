@@ -34,9 +34,9 @@ declare module 'orca' {
      * a sidebar the person opened by hand mid-fullscreen is left alone on the way back.
      */
     'canvas.chrome': { input: { hide: boolean }; output: { ok: boolean; reason?: string } }
-    /** Open (creating it if needed) a `.agentcanvas` board file in Orca's editor area: the
-     *  full-page canvas. `boardId` names the isolated board (one per template); the file's
-     *  content carries the same id so the editor frame reads it back through orca.document. */
+    /** Switch to another board: `boardId` names the isolated board (one per template) and the
+     *  board's friendly-named `.agentcanvas` file is opened as its tab; every later request
+     *  reads that board's own storage. */
     'canvas.openBoard': { input: { fileName?: string; boardId?: string }; output: { ok: boolean; path?: string; created?: boolean; reason?: string } }
     /** Save a manual dependency edge; the worker re-validates direction and cycles. */
     'canvas.edgeAdd': { input: { from: string; to: string; label?: string }; output: { ok: boolean; reason?: string } }
@@ -118,8 +118,7 @@ declare module 'orca' {
     'node.trigger': { input: { nodeId: string; schedule: string | null; name?: string }; output: { ok: boolean; reason?: string } }
     /** Templates available for drag-in (built-ins plus flows saved as groups). */
     'canvas.templates': { output: { templates: CanvasTemplate[]; hiddenBuiltins?: { id: string; name: string }[] } }
-    /** Canvas edit trail (doc §6: everything traceable). */
-    'canvas.audit': { output: { audit: AuditEntry[] } }
+    // 审计轨迹（doc §6: everything traceable）随 canvas.state 快照下发，不单独开口。
     /** Bulk-persist an undo/redo step or a whole canvas edit batch. */
     'canvas.patch': {
       input: { layout?: LayoutMap; edges?: CanvasEdge[]; groups?: CanvasGroup[] }
@@ -151,10 +150,9 @@ declare module 'orca' {
     }
     /** Tick a pending create card's execution steps (doc P1-9 checklist). */
     'offer.steps': { input: { key: string; done: number[] }; output: { ok: boolean } }
-    /** Models a provider offers for an agent, for the panel's model picker. */
-    'agent.models': { input: { agent?: string }; output: { ok: boolean; models?: { id: string; label?: string; description?: string; isDefault?: boolean; efforts?: { value: string; label: string }[]; effortsKnown?: boolean; defaultEffort?: string }[]; reason?: string } }
-    /** Same as agent.models, but an agent without a model dimension answers { ok, models: [] }
-     *  instead of an error, so the picker keeps showing the agent. */
+    /** Models a provider offers for an agent, for the panel's model picker. An agent without a
+     *  model dimension answers { ok, models: [] } instead of an error, so the picker keeps
+     *  showing the agent. */
     'agent.models.soft': { input: { agent?: string }; output: { ok: boolean; models?: { id: string; label?: string; description?: string; isDefault?: boolean; efforts?: { value: string; label: string }[]; effortsKnown?: boolean; defaultEffort?: string }[]; reason?: string } }
     /** The model / effort actually saved for a bot (live read of its session record). */
     'agent.current': { input: { nodeId: string }; output: { ok: boolean; model?: string; effort?: string; reason?: string } }

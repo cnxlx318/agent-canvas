@@ -234,30 +234,6 @@ button:disabled {
   margin-right: 6px;
   white-space: nowrap;
 }
-/* 整页入口：自己的六边形节点标志 + 文字，不用 ⛶/🗖 这类窗口控件符号——
-   它们和 Orca 窗口/插件控件长得太像，看不出是"打开整页画布"。
-   标志与导航栏画布图标同一形状（manifest 里同一份 path），跳转角标只在按钮上出现。 */
-.page-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  color: var(--orca-primary);
-  border-color: var(--orca-primary);
-  white-space: nowrap;
-}
-.page-btn svg {
-  width: 15px;
-  height: 15px;
-  flex: none;
-}
-.page-btn .jump {
-  opacity: 0.75;
-}
-.page-btn:hover {
-  background: var(--orca-primary);
-  color: var(--orca-primary-foreground);
-}
 .search {
   width: 170px;
   padding: 4px 8px;

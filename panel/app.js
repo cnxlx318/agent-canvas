@@ -238,18 +238,6 @@ window.addEventListener('resize', applyPageMode)
 applyPageMode()
 
 // ---------- maximize (in-frame) + fullscreen (window) ----------
-// One key to full page: the worker writes `.agentcanvas` into a workspace and calls host
-// `editor.open`, so the marketplace install gets the editor-tab canvas with no patched host.
-$('btnPage').addEventListener('click', async () => {
-  $('btnPage').disabled = true
-  try {
-    const r = await ask('canvas.openBoard', { boardId: board.id })
-    if (r && r.ok === false) toast(String(r.reason ?? ''), true)
-  } finally {
-    $('btnPage').disabled = false
-  }
-})
-
 $('btnMax').addEventListener('click', () => {
   app.classList.toggle('maximized')
   $('side').hidden = false
@@ -567,7 +555,7 @@ async function openLabelForEdge(from, to) {
 }
 
 window.addEventListener('canvas:context', (event) => {
-  buildCtxMenu(event.detail, ctxActions(event.detail))
+  buildCtxMenu(event.detail, ctxActions())
 })
 
 /** Pack nodes into a frame's interior in a left-to-right, top-to-bottom grid（装框=几何入框，
@@ -712,6 +700,22 @@ function ctxActions() {
         live.hidden = answer.hidden ?? [...live.hidden, id]
         draw()
         toast(view.t('hideConfirm', node.name), true)
+      } else if (answer?.reason) toast(String(answer.reason), true)
+    },
+    // 彻底删除：真的删掉 Orca 侧的任务（工作区走 worktree rm），不是只藏起来。
+    purge: async (id) => {
+      const node = live.nodes.get(id)
+      if (!node) return
+      const yes = await askConfirm({
+        title: view.t('purgeConfirmTitle', node.name),
+        message: view.t('purgeConfirmBody'),
+        okLabel: view.t('purgeOk'),
+      })
+      if (!yes) return
+      const answer = await ask('node.delete', { nodeId: id })
+      if (answer?.ok) {
+        toast(view.t('purgeDone', node.name))
+        await window.__canvasRefresh?.()
       } else if (answer?.reason) toast(String(answer.reason), true)
     },
     // 解绑：节点离开画布（连绑定表一起删），Orca 里的会话/Bot 原样保留。

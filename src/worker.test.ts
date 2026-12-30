@@ -28,6 +28,7 @@ function host() {
 }
 
 function fixture() {
+  main.testHooks.resetProxyCache()
   main.testHooks.deps = {
     run: async () => ({ ok: false, code: 'cli_missing', message: 'mock: 无 CLI' }),
     fetchJson: async () => null,
@@ -149,10 +150,8 @@ test('bot create gated by host → the card goes out through an existing bot cha
     if (args[0] === 'bot' && args[1] === 'create') return { ok: false, code: 'invalid_argument', message: "Run this from a bot's chat." }
     if (args[0] === 'bot' && args[1] === 'chats') return { ok: true, result: { chats: [{ id: 'sess-home', title: 'Home' }] } as T }
     if (args[0] === 'agent' && args[1] === 'send') return { ok: true, result: { receipt: { requestId: 'req-1' } } as T }
-    if (args[0] === 'agent' && args[1] === 'read') {
-      const sent = calls.find((a) => a[0] === 'agent' && a[1] === 'send')
-      return { ok: true, result: { entries: [{ kind: 'message', role: 'user', text: String(sent?.[3] ?? '') }] } as T }
-    }
+    // 健康会话：wait 到 done/success（真机实测），核验第一步就收单。
+    if (args[0] === 'agent' && args[1] === 'wait') return { ok: true, result: { status: 'done', outcome: 'success' } as T }
     return { ok: true, result: {} as T }
   }
   const worker = await mountWorker(main, { host: host() })
@@ -181,27 +180,18 @@ test('proxy bot chat dies (broken model) → it gets banned and the next bot is 
     { id: 'b1', name: '坏助手', agent: 'claude' },
     { id: 'b2', name: '好助手', agent: 'omp' },
   ]
-  main.testHooks.deps.run = async <T>(args: string[]): Promise<CliResult<T>> => {
-    if (args[0] === 'bot' && args[1] === 'create') return { ok: false, code: 'invalid_argument', message: "Run this from a bot's chat." }
-    if (args[0] === 'bot' && args[1] === 'chats') return { ok: true, result: { chats: [{ id: `sess-${args[3] === '坏助手' ? 'bad' : 'good'}`, title: 'Home' }] } as T }
-    if (args[0] === 'agent' && args[1] === 'send') return { ok: true, result: { receipt: { requestId: 'req-x' } } as T }
-    if (args[0] === 'agent' && args[1] === 'read') {
-      // 发进坏助手会话的每次都回 error；好助手会话正常收单。
-      const sendToBad = calls.some((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'sess-bad')
-      if (sendToBad) return { ok: true, result: { entries: [
-        { kind: 'message', role: 'user', text: calls.find((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'sess-bad')![3] },
-        { kind: 'error', text: "Claude couldn't use claude-opus-5-6. Pick another model and send again." },
-      ] } as T }
-      const good = calls.filter((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'sess-good').pop()
-      return { ok: true, result: { entries: [{ kind: 'message', role: 'user', text: String(good?.[3] ?? '【无限画布建卡请求 ok】') }] } as T }
-    }
-    return { ok: true, result: {} as T }
-  }
   const calls: string[][] = []
-  const origRun = main.testHooks.deps.run
   main.testHooks.deps.run = async <T>(args: string[]): Promise<CliResult<T>> => {
     calls.push(args)
-    return origRun<T>(args)
+    if (args[0] === 'bot' && args[1] === 'create') return { ok: false, code: 'invalid_argument', message: "Run this from a bot's chat." }
+    if (args[0] === 'bot' && args[1] === 'chats') return { ok: true, result: { chats: [{ id: `sess-${args[3] === '坏助手' ? 'bad' : 'good'}`, title: 'Home' }] } as T }
+    if (args[0] === 'agent' && args[1] === 'send') return { ok: true, result: { receipt: { requestId: args[2] === 'sess-bad' ? 'req-bad' : 'req-good' } } as T }
+    // 真机实测：坏会话的 wait 秒回 done/failure；健康会话 done/success。
+    if (args[0] === 'agent' && args[1] === 'wait') {
+      if (args[2] === 'req-bad') return { ok: true, result: { status: 'done', outcome: 'failure' } as T }
+      return { ok: true, result: { status: 'done', outcome: 'success' } as T }
+    }
+    return { ok: true, result: {} as T }
   }
   const worker = await mountWorker(main, { host: host() })
   await state(worker)
@@ -587,25 +577,6 @@ test('binding model: unbind takes an Orca node off the canvas (Orca untouched); 
 })
 
 // ---------- full-page canvas entry ----------
-test('the first sidebar-panel request auto-opens the full-page board; later ones do not', async () => {
-  fixture()
-  const dir = mkdtempSync(join(tmpdir(), 'canvas-auto-'))
-  try {
-    const worker = await mountWorker(main, {
-      host: mockHost({ results: { ...workspacesAt(dir), 'editor.open': { opened: true } } }),
-    })
-    // First request from a sidebar mount triggers the auto-open.
-    await worker.request('canvas.state')
-    assert.equal(worker.host.callsOf('editor.open').length, 1, 'sidebar panel auto-opens the full page')
-    // Second request does not re-open: one auto-open per worker session.
-    await worker.request('canvas.state')
-    assert.equal(worker.host.callsOf('editor.open').length, 1, 'no repeat open')
-    await worker.deactivate()
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
 test('the full-page entry writes the board file into the workspace and opens it', async () => {
   fixture()
   const dir = mkdtempSync(join(tmpdir(), 'canvas-board-'))
@@ -696,18 +667,51 @@ test('the full-page entry says so when no workspace is open, and survives a refu
   }
 })
 
-test('the openPage command answers with a human line, not a payload', async () => {
+// 竞态回归（线上故障复现）：坏会话的 wait 回 done/failure，绝不能再被"转写里没有
+// error"判成健康；健康判定之后必须真的换一只 Bot 发出去。
+test('verification reads the wait outcome: a done/failure session never counts as healthy', async () => {
   fixture()
-  const dir = mkdtempSync(join(tmpdir(), 'canvas-board-'))
-  try {
-    const worker = await mountWorker(main, {
-      host: mockHost({ results: { ...workspacesAt(dir), 'editor.open': { opened: true } } }),
-    })
-    const line = await worker.command('agent-canvas.openPage')
-    assert.equal(typeof line, 'string')
-    assert.match(String(line), /整页画布/)
-    await worker.deactivate()
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
+  main.testHooks.deps.botList = async () => [
+    { id: 'b1', name: '坏助手', agent: 'claude' },
+    { id: 'b2', name: '好助手', agent: 'omp' },
+  ]
+  const calls: string[][] = []
+  main.testHooks.deps.run = async <T>(args: string[]): Promise<CliResult<T>> => {
+    calls.push(args)
+    if (args[0] === 'bot' && args[1] === 'create') return { ok: false, code: 'invalid_argument', message: "Run this from a bot's chat." }
+    if (args[0] === 'bot' && args[1] === 'chats') return { ok: true, result: { chats: [{ id: `sess-${args[3] === '坏助手' ? 'bad' : 'good'}`, title: 'Home' }] } as T }
+    if (args[0] === 'agent' && args[1] === 'send') return { ok: true, result: { receipt: { requestId: 'req-1' } } as T }
+    // 坏助手：wait 回 timed_out（排队假象）→ 必须落到转写轮询；好助手：wait done/success。
+    if (args[0] === 'agent' && args[1] === 'wait') {
+      const toBad = calls.some((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'sess-bad')
+      return { ok: true, result: (toBad ? { status: 'timed_out' } : { status: 'done', outcome: 'success' }) as T }
+    }
+    if (args[0] === 'agent' && args[1] === 'read') {
+      const sendToBad = calls.find((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'sess-bad')
+      if (sendToBad && args[2] === 'sess-bad') {
+        // 第一轮：marker 已落账、after 为空；之后 error 才落账。
+        const reads = calls.filter((a) => a[0] === 'agent' && a[1] === 'read').length
+        if (reads <= 1) return { ok: true, result: { entries: [{ kind: 'message', role: 'user', text: String(sendToBad[3]) }] } as T }
+        return { ok: true, result: { entries: [
+          { kind: 'message', role: 'user', text: String(sendToBad[3]) },
+          { kind: 'error', text: "Claude couldn't use claude-opus-5-6. Pick another model and send again." },
+        ] } as T }
+      }
+      const good = calls.filter((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'sess-good').pop()
+      return { ok: true, result: { entries: [{ kind: 'message', role: 'user', text: String(good?.[3] ?? '【无限画布建卡请求 ok】') }] } as T }
+    }
+    return { ok: true, result: {} as T }
   }
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  const created = await worker.request('node.create', { kind: 'bot', name: '新员工', purpose: '做测试' })
+  assert.equal(created.ok, true, `坏助手被判死后必须由好助手代发，实际: ${created.reason}`)
+  assert.equal(created.viaBot, '好助手')
+  // 坏助手进了拉黑表：再建一次不碰它的会话。
+  calls.length = 0
+  main.testHooks.resetProxyCache()
+  const again = await worker.request('node.create', { kind: 'bot', name: '再验证', purpose: '拉黑生效' })
+  assert.equal(again.ok, true)
+  assert.ok(!calls.some((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'sess-bad'), '被拉黑的 Bot 不得再被投消息')
+  await worker.deactivate()
 })
