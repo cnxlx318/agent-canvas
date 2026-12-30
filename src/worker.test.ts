@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 
+import type { CliResult } from './cli.ts'
 import * as main from './worker.ts'
 import type { CanvasStatePayload } from './model.ts'
 
@@ -424,12 +425,42 @@ test('user templates save and delete; builtin ones refuse deletion', async () =>
   const mine = list.templates.find((t) => t.id === tplId)
   assert.equal(mine?.kind, 'user')
   assert.deepEqual(mine?.steps, ['跑测试', '归档'])
-  const builtin = await worker.request('canvas.templateDelete', { id: 'pr-review' })
-  assert.equal(builtin.ok, false)
   const gone = await worker.request('canvas.templateDelete', { id: tplId })
   assert.equal(gone.ok, true)
   const after = await worker.request('canvas.templates')
   assert.ok(!after.templates.some((t) => t.id === tplId))
+  await worker.deactivate()
+})
+
+test('built-in templates delete as hidden and restore; any template takes a delete mode', async () => {
+  const calls: string[][] = []
+  fixture()
+  main.testHooks.deps.run = async <T>(args: string[]): Promise<CliResult<T>> => {
+    calls.push(args)
+    return { ok: true, result: {} as T }
+  }
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  // 内置模板：删除=从列表隐藏（不再报"内置模板不可删除"）。
+  const hide = await worker.request('canvas.templateDelete', { id: 'pr-review' })
+  assert.equal(hide.ok, true)
+  const list = await worker.request('canvas.templates')
+  assert.ok(!list.templates.some((t) => t.id === 'pr-review'), '删除后内置模板不出现在列表')
+  assert.ok(list.hiddenBuiltins?.some((t) => t.id === 'pr-review'), '被删内置模板列进可恢复清单')
+  // 恢复。
+  const rest = await worker.request('canvas.templateRestore', { id: '*' })
+  assert.equal(rest.ok, true)
+  const back = await worker.request('canvas.templates')
+  assert.ok(back.templates.some((t) => t.id === 'pr-review'), '恢复后内置模板回来')
+  // full 模式：群分组模板的成员节点被真删（worktree rm）。
+  const grp = await worker.request('canvas.groupSave', { name: '全删测试组', members: ['wt-1'] })
+  assert.equal(grp.ok, true)
+  const full = await worker.request('canvas.templateDelete', { id: String(grp.id), mode: 'full' })
+  assert.equal(full.ok, true)
+  assert.ok(!full.reason, `绑定节点删除不该有失败项: ${full.reason ?? ''}`)
+  assert.ok(calls.some((a) => a[0] === 'worktree' && a[1] === 'rm' && a.includes('wt-1')), 'full 模式必须走 orca worktree rm')
+  const after = await worker.request('canvas.templates')
+  assert.ok(!after.templates.some((t) => t.id === String(grp.id)), '分组模板条目已删')
   await worker.deactivate()
 })
 

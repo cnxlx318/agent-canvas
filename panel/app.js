@@ -155,6 +155,7 @@ async function loadTemplates() {
   const answer = await ask('canvas.templates', {})
   if (answer?.templates) {
     live.templates = answer.templates
+    live.hiddenBuiltins = answer.hiddenBuiltins ?? []
     renderTemplates()
   }
 }

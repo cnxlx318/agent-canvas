@@ -2,7 +2,7 @@
 // action through Orca's own CLI/host surfaces (doc §5: the canvas is a window, not a ledger).
 // The panel asks through orca.panels.handle; events push a rebuilt scene with canvas.changed.
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
@@ -46,6 +46,8 @@ const MAIN_BOARD_ID = 'main'
 const K_BOARDS = 'boards'
 /** Storage key of the node id → template id registry, for template-board node filtering. */
 const K_NODE_TEMPLATES = 'nodeTemplates'
+/** 被删除的内置模板 id（内置模板不可真删，删除=从列表隐藏；全局键，不分画布）。 */
+const K_HIDDEN_TPLS = 'hiddenTemplates'
 /** Board file content: the boardId rides in the file itself so the editor frame (which cannot
  *  see its own file path) can read it back through orca.document and ask for its own board. */
 function boardFileText(boardId: string): string {
@@ -425,8 +427,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     boardId: MAIN_BOARD_ID,
     /** boardId → file name, shared through storage so a template board reopens its own file. */
     boards: {} as Record<string, string>,
-    /** node id → template id, so a template board shows only the nodes it created. */
+    /** node id → template board id, so a template board shows only the nodes it created. */
     nodeTemplates: {} as Record<string, string>,
+    /** 被删除的内置模板 id：内置删不掉，删除=隐藏，可一键恢复。 */
+    hiddenTpls: [] as string[],
   }
 
   async function audit(action: string, detail: string): Promise<void> {
@@ -460,6 +464,7 @@ function k(base: string): string {
     store.boards = boards && typeof boards === 'object' && !Array.isArray(boards) ? (boards as Record<string, string>) : {}
     const nt = await orca.storage.get(K_NODE_TEMPLATES)
     store.nodeTemplates = nt && typeof nt === 'object' && !Array.isArray(nt) ? (nt as Record<string, string>) : {}
+    store.hiddenTpls = await loadArray<string>(orca, K_HIDDEN_TPLS)
     await mergeStrandedCatalogEntries()
   }
 
@@ -929,21 +934,21 @@ function k(base: string): string {
     return { ok: true, hidden: store.hidden }
   })
 
-  // Real deletion, per node kind: offers are canvas-local; a worktree goes through
-  // Orca's own `worktree rm`, which refuses (without --force) when work is uncommitted.
-  // The panel confirms the name in its dialog before calling; the id is exact.
-  orca.panels.handle('node.delete', async ({ nodeId }) => {
-    await ensureLoaded()
+  /** Real deletion, per node kind: offers are canvas-local; a worktree goes through Orca's own
+   *  `worktree rm`, which refuses (without --force) when work is uncommitted. Shared by the
+   *  per-node menu and the template's 连带删除 sweep; the panel confirms the name first. */
+  async function deleteCanvasNode(nodeId: string): Promise<{ ok: boolean; reason?: string }> {
     if (!lastSnapshot) await build()
     const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
     if (!node) return { ok: false, reason: '节点不存在，可能已被删除' }
     if (node.source === 'offer') {
       store.offers = store.offers.filter((o) => `offer:${o.key}` !== nodeId)
       delete store.layout[nodeId]
+      delete store.nodeTemplates[nodeId]
       await orca.storage.set(k(K_OFFERS), jsonSafe(store.offers))
       await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
+      await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
       await audit('node.delete', `${node.name}：占位记录已移除（Orca 卡片仍在 Bot 会话中）`)
-      void refresh(true)
       return { ok: true }
     }
     if (!node.worktreeId) return { ok: false, reason: '该 Bot 由 Orca 管理，请在 Orca 的 Bot 管理里删除' }
@@ -956,15 +961,25 @@ function k(base: string): string {
     delete store.layout[nodeId]
     delete store.views[nodeId]
     delete store.notes[nodeId]
+    delete store.nodeTemplates[nodeId]
     store.groups = store.groups.map((g) => ({ ...g, members: g.members.filter((m) => m !== nodeId) }))
+    for (const f of store.frames) f.members = (f.members ?? []).filter((m) => m !== nodeId)
     await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
     await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
     await orca.storage.set(k(K_VIEWS), jsonSafe(store.views))
     await orca.storage.set(k(K_NOTES), jsonSafe(store.notes))
+    await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
     await orca.storage.set(K_GROUPS, jsonSafe(store.groups))
+    await orca.storage.set(k(K_FRAMES), jsonSafe(store.frames))
     await audit('node.delete', `工作区 ${node.name} 已由 Orca 删除`)
-    void refresh(true)
     return { ok: true }
+  }
+
+  orca.panels.handle('node.delete', async ({ nodeId }) => {
+    await ensureLoaded()
+    const answer = await deleteCanvasNode(nodeId)
+    void refresh(true)
+    return answer
   })
 
   // ---- preset templates made by the person (需求 6) ----
@@ -985,14 +1000,85 @@ function k(base: string): string {
     return { ok: true, id }
   })
 
-  orca.panels.handle('canvas.templateDelete', async ({ id }) => {
+  /** Remove a template board's footprint: its file in the workspace, its namespaced storage
+   *  (layout/edges/…), and its registry entry. The nodes themselves stay on the main board. */
+  async function purgeTemplateBoard(boardId: string): Promise<void> {
+    const fileName = store.boards[boardId]
+    if (fileName) {
+      const list = await orca.host.call('workspace.list').catch(() => null)
+      const root = (list?.workspaces ?? []).find((w: { path?: string }) => w.path)?.path?.replace(/[\\/]+$/, '')
+      if (root) await unlink(`${root}/${fileName}`).catch(() => undefined)
+      delete store.boards[boardId]
+      await orca.storage.set(K_BOARDS, jsonSafe(store.boards))
+    }
+    const prefix = `${boardId}:`
+    const keys = await orca.storage.keys().catch(() => [])
+    for (const key of keys) if (key.startsWith(prefix)) await orca.storage.delete(key).catch(() => undefined)
+  }
+
+  /** Every node bound to this template (node.create recorded it): keys hold the plain id
+   *  (older builds) or the template board id (`tpl-<id>`, what the board filter matches). */
+  function boundTemplateNodeIds(id: string): string[] {
+    const boardId = `tpl-${id}`
+    return Object.entries(store.nodeTemplates)
+      .filter(([, tpl]) => tpl === id || tpl === boardId)
+      .map(([nodeId]) => nodeId)
+  }
+
+  /** Delete ANY template (需求: 所有模板都能删除). mode 'canvas' (default): only the entry and
+   *  the template's own board file/data go away — nodes, 群聊, 项目 stay. mode 'full': the
+   *  nodes created from it are deleted for real too (worktree rm → 群聊/项目随节点消失).
+   *  Builtins can't be unshipped: they're hidden and can be restored. */
+  orca.panels.handle('canvas.templateDelete', async ({ id, mode }) => {
     await ensureLoaded()
-    if (TEMPLATES.some((t) => t.id === id)) return { ok: false, reason: '内置模板不可删除' }
-    const removed = store.userTpls.find((t) => t.id === id)
-    if (!removed) return { ok: false, reason: '模板不存在，可能已被删除' }
-    store.userTpls = store.userTpls.filter((t) => t.id !== id)
-    await orca.storage.set(K_USER_TPLS, jsonSafe(store.userTpls))
-    await audit('template.delete', removed.name)
+    if (!id) return { ok: false, reason: '缺少模板 id' }
+    const full = mode === 'full'
+    const builtin = TEMPLATES.find((t) => t.id === id)
+    const user = store.userTpls.find((t) => t.id === id)
+    const flow = store.flows.find((f) => f.id === id)
+    const group = store.groups.find((g) => g.id === id)
+    if (!builtin && !user && !flow && !group) {
+      return { ok: false, reason: store.hiddenTpls.includes(id) ? '该内置模板已删除，可在列表底部「恢复内置模板」找回' : '模板不存在，可能已被删除' }
+    }
+    const name = builtin?.name ?? user?.name ?? flow?.name ?? group?.name ?? id
+    if (builtin) {
+      if (!store.hiddenTpls.includes(id)) store.hiddenTpls.push(id)
+      await orca.storage.set(K_HIDDEN_TPLS, jsonSafe(store.hiddenTpls))
+    } else if (user) {
+      store.userTpls = store.userTpls.filter((t) => t.id !== id)
+      await orca.storage.set(K_USER_TPLS, jsonSafe(store.userTpls))
+    } else if (flow) {
+      store.flows = store.flows.filter((f) => f.id !== id)
+      await orca.storage.set(K_FLOWS, jsonSafe(store.flows))
+    } else if (group) {
+      store.groups = store.groups.filter((g) => g.id !== id)
+      await orca.storage.set(K_GROUPS, jsonSafe(store.groups))
+    }
+    // 绑定的节点：full=真删（worktree rm），canvas=只解除绑定。群分组模板的成员也算绑定。
+    const bound = new Set(boundTemplateNodeIds(id))
+    if (group) for (const m of group.members) bound.add(m)
+    const failed: string[] = []
+    for (const nodeId of bound) {
+      if (full) {
+        const r = await deleteCanvasNode(nodeId)
+        if (!r.ok) failed.push(nodeId)
+      }
+      delete store.nodeTemplates[nodeId]
+    }
+    await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
+    await purgeTemplateBoard(`tpl-${id}`)
+    await audit('template.delete', `${name}（${full ? '连带节点' : '仅模板'}${failed.length ? `，${failed.length} 个节点未删成功` : ''}）`)
+    void refresh(true)
+    return failed.length ? { ok: true, reason: `${failed.length} 个绑定节点未能删除（可能被 Orca 拒绝）` } : { ok: true }
+  })
+
+  /** 内置模板删除=隐藏；这里恢复。id 传 '*' 恢复全部。 */
+  orca.panels.handle('canvas.templateRestore', async ({ id }) => {
+    await ensureLoaded()
+    if (!store.hiddenTpls.length) return { ok: false, reason: '没有被删除的内置模板' }
+    store.hiddenTpls = id === '*' ? [] : store.hiddenTpls.filter((x) => x !== id)
+    await orca.storage.set(K_HIDDEN_TPLS, jsonSafe(store.hiddenTpls))
+    await audit('template.restore', id === '*' ? '全部内置模板' : id)
     return { ok: true }
   })
 
@@ -1274,9 +1360,9 @@ function k(base: string): string {
         store.layout[`offer:${key}`] = { x, y }
         await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
       }
-      // Remember which template made this node so a template board shows only its own nodes.
+      // Remember which template board made this node so that board shows only its own nodes.
       if (template) {
-        store.nodeTemplates[`offer:${key}`] = template
+        store.nodeTemplates[`offer:${key}`] = `tpl-${template}`
         await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
       }
       await audit('bot.create-offer', `${name}（等待确认）`)
@@ -1296,7 +1382,7 @@ function k(base: string): string {
       await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
     }
     if (template && worktreeId) {
-      store.nodeTemplates[worktreeId] = template
+      store.nodeTemplates[worktreeId] = `tpl-${template}`
       await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
     }
     await audit('worktree.create', `${name}${agent ? ` @ ${agent}` : ''}`)
@@ -1381,20 +1467,14 @@ function k(base: string): string {
       purpose: t.purpose,
       steps: t.steps,
     }))
+    const hidden = new Set(store.hiddenTpls)
     // jsonSafe: a member whose node left the snapshot carries purpose: undefined, and the host
     // rejects a non-JSON response — the panel then sees no templates at all.
-    return jsonSafe({ templates: [...TEMPLATES, ...fromGroups, ...store.flows, ...fromUser] })
-  })
-
-  // Delete an imported flow template（流程模板可删）.
-  orca.panels.handle('flow.delete', async ({ id }) => {
-    await ensureLoaded()
-    const removed = store.flows.find((f) => f.id === id)
-    if (!removed) return { ok: false, reason: '流程模板不存在，可能已被删除' }
-    store.flows = store.flows.filter((f) => f.id !== id)
-    await orca.storage.set(K_FLOWS, jsonSafe(store.flows))
-    await audit('flow.delete', removed.name)
-    return { ok: true }
+    return jsonSafe({
+      templates: [...TEMPLATES.filter((t) => !hidden.has(t.id)), ...fromGroups, ...store.flows, ...fromUser],
+      // 被删除的内置模板：面板给一个恢复入口，删掉的内置并不是永久消失。
+      hiddenBuiltins: TEMPLATES.filter((t) => hidden.has(t.id)).map((t) => ({ id: t.id, name: t.name })),
+    })
   })
 
   // Tick a create card's checklist; the ticks live on the offer until Orca's own bot takes over.

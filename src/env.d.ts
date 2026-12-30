@@ -54,6 +54,7 @@ declare module 'node:fs/promises' {
   export function writeFile(path: string, data: string | Uint8Array, encoding?: 'utf8'): Promise<void>
   export function mkdir(path: string, options?: { recursive?: boolean }): Promise<string | undefined>
   export function readdir(path: string): Promise<string[]>
+  export function unlink(path: string): Promise<void>
 }
 
 declare var Buffer: {

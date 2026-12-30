@@ -202,8 +202,8 @@ export function renderTemplates() {
     card.setAttribute('role', 'button')
     card.setAttribute('aria-label', `${view.t('templates')}: ${template.name}`)
     card.innerHTML = `<b>${esc(template.name)}</b><span>${esc(template.purpose)}</span>`
-    // 用户模板：编辑 + 删除；流程/导入模板：只删除（内置模板不可动）。
-    if (template.kind === 'user' || template.kind === 'flow' || template.kind === 'group') {
+    // 所有模板都有删除按钮；用户模板多一个编辑。内置删除=隐藏，可恢复。
+    {
       const tools = document.createElement('span')
       tools.className = 'tpl-tools'
       if (template.kind === 'user') {
@@ -233,16 +233,16 @@ export function renderTemplates() {
       e.preventDefault()
       e.stopPropagation()
       const editable = template.kind === 'user'
-      const deletable = template.kind !== 'builtin'
-      const builtinHint = view.lang === 'zh' ? '内置模板' : 'builtin'
+      const builtinHint = view.lang === 'zh' ? '内置模板不可编辑，可复制后修改' : 'built-ins are read-only; duplicate to edit'
       const items = [
         { label: view.t('tplMenuUse'), run: () => useTemplate(template) },
         { label: view.t('tplMenuPlace'), run: () => placeTemplateCenter(template) },
         null,
         { label: view.t('edit'), run: () => openTemplateEditor(template), disabled: !editable, hintTitle: builtinHint },
         { label: view.t('tplMenuDuplicate'), run: () => duplicateTemplate(template) },
+        null,
+        { label: view.t('tplDelete'), danger: true, run: () => deleteTemplate(template) },
       ]
-      if (deletable) items.push(null, { label: view.t('tplDelete'), danger: true, run: () => deleteTemplate(template) })
       showCtxMenu(e.clientX, e.clientY, items)
     })
     card.addEventListener('dragstart', (e) => {
@@ -257,6 +257,14 @@ export function renderTemplates() {
       }
     })
     box.append(card)
+  }
+  // 被删除的内置模板不是真没了：列表底部给恢复入口。
+  if ((live.hiddenBuiltins?.length ?? 0) > 0) {
+    const restore = document.createElement('button')
+    restore.className = 'ghost small tpl-add'
+    restore.textContent = view.t('tplRestoreBuiltins', live.hiddenBuiltins.length)
+    restore.addEventListener('click', () => void restoreBuiltinTemplates())
+    box.append(restore)
   }
 }
 
@@ -276,14 +284,33 @@ async function useTemplate(template) {
 }
 
 // ---------- 模板右键菜单的三条操作 ----------
+/** 删除任意模板：先让用户选删除方式——只删模板，还是连同绑定节点（工作区/群聊/项目）一起删。 */
 async function deleteTemplate(template) {
-  if (!(await askConfirm({ title: view.t('tplDelete'), message: view.t('tplDeleteConfirm', template.name) }))) return
-  const name = template.kind === 'flow' ? 'flow.delete' : template.kind === 'group' ? 'canvas.groupDelete' : 'canvas.templateDelete'
-  const answer = await ask(name, { id: template.id })
+  const options = [view.t('tplDeleteCanvasOnly')]
+  if (template.kind !== 'builtin') options.push(view.t('tplDeleteWithNodes'))
+  const pick = await askChoice({
+    title: view.t('tplDeleteModeTitle', template.name),
+    hint: template.kind === 'builtin' ? view.t('tplDeleteBuiltinNote') : '',
+    options,
+  })
+  if (pick === null) return
+  // 第二项=full：连带删除；内置模板永远走 canvas（只是隐藏）。
+  const mode = pick === 1 && template.kind !== 'builtin' ? 'full' : 'canvas'
+  const answer = await ask('canvas.templateDelete', { id: template.id, mode })
   if (answer?.ok) {
     live.templates = live.templates.filter((t) => t.id !== template.id)
     await window.__canvasReloadTemplates?.()
     toast(view.t('tplDelete') + ' ✓')
+    if (answer.reason) toast(String(answer.reason), true)
+  } else if (answer?.reason) toast(String(answer.reason), true)
+}
+
+/** 恢复被删除的内置模板（一次全部恢复）。 */
+async function restoreBuiltinTemplates() {
+  const answer = await ask('canvas.templateRestore', { id: '*' })
+  if (answer?.ok) {
+    await window.__canvasReloadTemplates?.()
+    toast(view.t('tplRestored') + ' ✓')
   } else if (answer?.reason) toast(String(answer.reason), true)
 }
 

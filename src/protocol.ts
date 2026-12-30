@@ -22,9 +22,12 @@ declare module 'orca' {
     'node.hide': { input: { nodeId: string; hidden: boolean }; output: { ok: boolean; hidden?: string[] } }
     /** Delete a node for real: offers vanish, worktrees go through Orca's own rm. */
     'node.delete': { input: { nodeId: string }; output: { ok: boolean; reason?: string } }
-    /** Save/delete a preset template the person made (builtin ones refuse deletion). */
+    /** Save/delete any preset template; builtins are deleted as hidden (restorable), and every
+     *  kind takes a mode: 'canvas' drops only the entry, 'full' deletes its bound nodes too. */
     'canvas.templateSave': { input: { name: string; purpose: string; steps: string[] }; output: { ok: boolean; id?: string; reason?: string } }
-    'canvas.templateDelete': { input: { id: string }; output: { ok: boolean; reason?: string } }
+    'canvas.templateDelete': { input: { id: string; mode?: 'canvas' | 'full' }; output: { ok: boolean; reason?: string } }
+    /** Restore a hidden builtin template; `id` '*' restores all. */
+    'canvas.templateRestore': { input: { id: string }; output: { ok: boolean; reason?: string } }
     /**
      * Hide Orca's own sidebars for canvas fullscreen and restore them on exit. The host exposes
      * only toggles, so the worker counts what it toggled and reverses exactly that on exit —
@@ -100,7 +103,7 @@ declare module 'orca' {
     /** P1-12 trigger editor: schedule an automation for the node's workspace (Orca Automations). */
     'node.trigger': { input: { nodeId: string; schedule: string | null; name?: string }; output: { ok: boolean; reason?: string } }
     /** Templates available for drag-in (built-ins plus flows saved as groups). */
-    'canvas.templates': { output: { templates: CanvasTemplate[] } }
+    'canvas.templates': { output: { templates: CanvasTemplate[]; hiddenBuiltins?: { id: string; name: string }[] } }
     /** Canvas edit trail (doc §6: everything traceable). */
     'canvas.audit': { output: { audit: AuditEntry[] } }
     /** Bulk-persist an undo/redo step or a whole canvas edit batch. */
@@ -153,8 +156,6 @@ declare module 'orca' {
     }
     /** Drop a flow template: one create card per member, laid out around the drop point. */
     'flow.drop': { input: { id: string; x: number; y: number }; output: { ok: boolean; created: number; reason?: string } }
-    /** Delete an imported flow template. */
-    'flow.delete': { input: { id: string }; output: { ok: boolean; reason?: string } }
   }
 
   interface PluginPanelEvents {
