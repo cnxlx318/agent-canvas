@@ -162,6 +162,16 @@ export function fitView() {
   draw()
 }
 
+/** 把视口对准一个世界矩形（局部排布后只看排完的那块，不缩到全画布）。 */
+export function focusRect(x0, y0, x1, y1) {
+  const rect = canvas.getBoundingClientRect()
+  const pad = 80
+  const s = Math.min((rect.width - pad * 2) / Math.max(1, x1 - x0), (rect.height - pad * 2) / Math.max(1, y1 - y0), cam.scale, 1.4)
+  cam.scale = Math.max(0.12, s)
+  cam.x = rect.width / 2 - ((x0 + x1) / 2) * cam.scale
+  cam.y = rect.height / 2 - ((y0 + y1) / 2) * cam.scale
+}
+
 export function centerOn(nodeId, scale) {
   const node = live.nodes.get(nodeId)
   if (!node) return
@@ -883,6 +893,7 @@ canvas.addEventListener('pointerdown', (event) => {
   if (event.button === 0) {
     const frame = frameTitleAt(w.x, w.y)
     if (frame) {
+      if (!sel.frames.has(frame.id)) sel.frames = new Set([frame.id])
       drag = { mode: 'frame', id: frame.id, ox: w.x, oy: w.y, x0: frame.x, y0: frame.y, moved: false }
       ui.frameDrag = frame.id
       draw()
@@ -891,6 +902,7 @@ canvas.addEventListener('pointerdown', (event) => {
     const edgeFrame = frameBorderAt(w.x, w.y)
     const handle = edgeFrame ? frameHandle(edgeFrame, w.x, w.y) : null
     if (edgeFrame && handle) {
+      if (!sel.frames.has(edgeFrame.id)) sel.frames = new Set([edgeFrame.id])
       drag = { mode: 'frameResize', id: edgeFrame.id, handle, ox: w.x, oy: w.y, x0: edgeFrame.x, y0: edgeFrame.y, w0: edgeFrame.w, h0: edgeFrame.h }
       ui.frameDrag = edgeFrame.id
       draw()
@@ -920,6 +932,8 @@ canvas.addEventListener('pointerdown', (event) => {
       sel.nodes = new Set([node.id])
     }
     sel.edges.clear()
+    // 点节点=只选节点：上一右键选中的大框不再算入「选中」。
+    sel.frames.clear()
     pushHistory()
     drag = {
       mode: 'node',
@@ -956,6 +970,7 @@ canvas.addEventListener('pointerdown', (event) => {
     cam0: { x: cam.x, y: cam.y },
     // Shift 框选是追加：记住基线，每次 move 在基线上重算命中。
     base: event.shiftKey && !wantPan ? new Set(sel.nodes) : new Set(),
+    baseFrames: event.shiftKey && !wantPan ? new Set(sel.frames) : new Set(),
   }
   if (drag.mode === 'pan') canvas.classList.add('panning')
   draw()
@@ -1033,6 +1048,11 @@ canvas.addEventListener('pointermove', (event) => {
       const p = nodePos(node)
       const s = nodeSize(node)
       if (p.x + s.w > x0 && p.x < x1 && p.y + s.h > y0 && p.y < y1) sel.nodes.add(id)
+    }
+    // 大框整体被 marquee 包住才算选中（局部排布时整框随成员一起走）。
+    sel.frames = new Set([...(drag.baseFrames ?? [])].filter((id) => live.frames.some((f) => f.id === id)))
+    for (const f of live.frames) {
+      if (f.x >= x0 && f.x + f.w <= x1 && f.y >= y0 && f.y + f.h <= y1) sel.frames.add(f.id)
     }
     window.dispatchEvent(new Event('selection:changed'))
     draw()

@@ -30,6 +30,18 @@ const STRINGS = {
     undo: '撤销',
     redo: '重做',
     autoLayout: '自动排布',
+    layoutSmart: '智能排布（全部）',
+    layoutSmartHint: '互不遮挡',
+    layoutVertical: '竖向排布（全部）',
+    layoutSel: '智能排布（选中）',
+    layoutSelVertical: '竖向排布（选中）',
+    layoutDone: (n, f) => `已排布 ${n} 个节点、${f} 个大框`,
+    layoutDoneSkipped: (n, f, s) => `已排布 ${n} 个节点、${f} 个大框（${s} 个在别的框里，未动）`,
+    layoutNeedSel: '先框选要排布的内容',
+    layoutNothing: '没有可排布的内容',
+    layoutAllInOtherFrame: (s) => `选中的 ${s} 个节点都在未选中的大框里——先选中那个框再排`,
+    layoutFrameDone: (name) => `已重排「${name}」内部`,
+    frameRelayout: '重排框内节点',
     create: '新建',
     refresh: '刷新',
     help: '快捷键',
@@ -269,6 +281,18 @@ const STRINGS = {
     undo: 'Undo',
     redo: 'Redo',
     autoLayout: 'Auto layout',
+    layoutSmart: 'Smart layout (all)',
+    layoutSmartHint: 'no overlap',
+    layoutVertical: 'Vertical layout (all)',
+    layoutSel: 'Smart layout (selection)',
+    layoutSelVertical: 'Vertical layout (selection)',
+    layoutDone: (n, f) => `Laid out ${n} nodes, ${f} boxes`,
+    layoutDoneSkipped: (n, f, s) => `Laid out ${n} nodes, ${f} boxes (${s} inside other boxes left alone)`,
+    layoutNeedSel: 'Select something to lay out first',
+    layoutNothing: 'Nothing to lay out',
+    layoutAllInOtherFrame: (s) => `All ${s} selected nodes sit inside unselected boxes — select the box first`,
+    layoutFrameDone: (name) => `Relaid out “${name}”`,
+    frameRelayout: 'Relayout nodes in box',
     create: 'New',
     refresh: 'Refresh',
     help: 'Shortcuts',
@@ -562,7 +586,7 @@ export function nodeProgress(node) {
 }
 
 export const cam = { x: 0, y: 0, scale: 1 }
-export const sel = { nodes: new Set(), edges: new Set(), todos: new Set() }
+export const sel = { nodes: new Set(), edges: new Set(), todos: new Set(), frames: new Set() }
 export const ui = { drawer: null, modal: null, linkFrom: null, pointer: { x: 0, y: 0 }, dragging: false, booted: false, reduceMotion: false, viewDirty: new Set(), frameDrag: null, frameHover: null, snapFrame: null, space: false }
 
 /** This frame's board: read from the .agentcanvas file content by the editor frame (each
@@ -646,6 +670,8 @@ export function snapshotEdits() {
     layout: Object.fromEntries(live.layout),
     edges: live.edges.filter((e) => !e.builtin).map((e) => ({ ...e })),
     groups: live.groups.map((g) => ({ ...g, members: [...g.members] })),
+    // 排布会同时改大框位置/尺寸，undo 必须一起回退，否则节点回去了框还留在新位置。
+    frames: live.frames.map((f) => ({ ...f })),
   }
 }
 
@@ -660,7 +686,16 @@ function applyEdits(snap) {
   live.layout = new Map(Object.entries(snap.layout))
   live.edges = [...live.edges.filter((e) => e.builtin), ...snap.edges.map((e) => ({ ...e }))]
   live.groups = snap.groups.map((g) => ({ ...g, members: [...g.members] }))
+  // 只回退大框的几何（位置/尺寸）：框的增删有自己的流程，不该被一次排布的 undo 复活或吞掉。
+  // Older history entries (before frames were tracked) keep the current frames untouched.
+  if (snap.frames) {
+    for (const sf of snap.frames) {
+      const cur = live.frames.find((f) => f.id === sf.id)
+      if (cur) Object.assign(cur, { x: sf.x, y: sf.y, w: sf.w, h: sf.h })
+    }
+  }
   persistEdits()
+  persistFrames()
   window.dispatchEvent(new Event('canvas:changed'))
 }
 

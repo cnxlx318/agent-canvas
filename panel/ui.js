@@ -1371,10 +1371,53 @@ export function promptEdgeLabel(edge) {
 }
 
 // ---------- context menu (需求 1、2、3) ----------
-/** Build and show the right-click menu. `items` = [{label, run, danger, disabled, hint}]. */
+/** 排布二级菜单项：智能/竖向 × 全部/选中；空白处与多选节点共用同一份。
+ *  没有框选时不列选中项（局部排布需要先有选择）。 */
+export function layoutMenuItems(actions) {
+  const sub = []
+  if (sel.nodes.size > 0 || sel.frames.size > 0) {
+    sub.push({ label: view.t('layoutSel'), run: () => actions.autoLayout({ scope: 'selection' }) })
+    sub.push({ label: view.t('layoutSelVertical'), run: () => actions.autoLayout({ mode: 'vertical', scope: 'selection' }) })
+    sub.push(null)
+  }
+  sub.push({ label: view.t('layoutSmart'), hint: view.t('layoutSmartHint'), run: () => actions.autoLayout({ scope: 'all' }) })
+  sub.push({ label: view.t('layoutVertical'), run: () => actions.autoLayout({ mode: 'vertical', scope: 'all' }) })
+  return { label: view.t('menuAutoLayout'), sub }
+}
+
+/** Build and show the right-click menu. `items` = [{label, run, danger, disabled, hint, sub}].
+ *  带 sub 的项渲染成带 ▸ 的入口，点击/悬停展开右侧二级菜单（#ctxsub）。 */
+let subTimer = 0
+const hideSub = () => {
+  clearTimeout(subTimer)
+  subTimer = setTimeout(() => {
+    const s = $('ctxsub')
+    if (s) s.hidden = true
+  }, 140)
+}
 export function showCtxMenu(clientX, clientY, items) {
   const menu = $('ctxmenu')
+  const sub = $('ctxsub')
+  sub.hidden = true
   menu.innerHTML = ''
+  if (!sub._wired) {
+    sub._wired = true
+    sub.addEventListener('mouseenter', () => clearTimeout(subTimer))
+    sub.addEventListener('mouseleave', hideSub)
+  }
+  const showSub = (btn, subItems) => {
+    clearTimeout(subTimer)
+    sub.innerHTML = ''
+    fillMenu(sub, subItems)
+    sub.hidden = false
+    const br = btn.getBoundingClientRect()
+    const sr = sub.getBoundingClientRect()
+    // 默认贴在右侧；放不下就翻到左侧。
+    const left = br.right + sr.width + 8 > window.innerWidth ? Math.max(4, br.left - sr.width - 4) : br.right + 2
+    const top = Math.min(br.top - 4, window.innerHeight - sr.height - 8)
+    sub.style.left = `${left}px`
+    sub.style.top = `${Math.max(4, top)}px`
+  }
   for (const item of items) {
     if (item === null) {
       const sep = document.createElement('div')
@@ -1392,6 +1435,21 @@ export function showCtxMenu(clientX, clientY, items) {
       hint.textContent = item.hint
       btn.append(hint)
     }
+    if (item.sub) {
+      const caret = document.createElement('span')
+      caret.className = 'ctx-caret'
+      caret.textContent = '▸'
+      btn.append(caret)
+      btn.addEventListener('mouseenter', () => showSub(btn, item.sub))
+      btn.addEventListener('mouseleave', hideSub)
+      btn.addEventListener('click', () => showSub(btn, item.sub))
+      menu.append(btn)
+      continue
+    }
+    btn.addEventListener('mouseenter', () => {
+      clearTimeout(subTimer)
+      sub.hidden = true
+    })
     btn.disabled = Boolean(item.disabled)
     if (item.disabled && item.hintTitle) btn.title = item.hintTitle
     btn.addEventListener('click', async () => {
@@ -1407,9 +1465,38 @@ export function showCtxMenu(clientX, clientY, items) {
   menu.querySelector('button:not([disabled])')?.focus()
 }
 
+/** 二级菜单内容（复用同一套 .ctx-item）。 */
+function fillMenu(container, items) {
+  for (const item of items) {
+    if (item === null) {
+      const sep = document.createElement('div')
+      sep.className = 'ctx-sep'
+      container.append(sep)
+      continue
+    }
+    const btn = document.createElement('button')
+    btn.className = item.danger ? 'ctx-item danger' : 'ctx-item'
+    btn.setAttribute('role', 'menuitem')
+    btn.textContent = item.label
+    if (item.hint) {
+      const hint = document.createElement('span')
+      hint.className = 'ctx-hint'
+      hint.textContent = item.hint
+      btn.append(hint)
+    }
+    btn.addEventListener('click', async () => {
+      hideCtxMenu()
+      await item.run?.()
+    })
+    container.append(btn)
+  }
+}
+
 export function hideCtxMenu() {
   const menu = $('ctxmenu')
   if (menu) menu.hidden = true
+  const sub = $('ctxsub')
+  if (sub) sub.hidden = true
 }
 
 /** The three menus in one place: blank canvas, node, edge. */
@@ -1420,6 +1507,12 @@ export function buildCtxMenu(detail, actions) {
     const frame = live.frames.find((f) => f.id === frameId)
     if (!frame) return
     const isProject = frame.kind !== 'group'
+    // 右键未选中的大框 = 单选它（和节点右键同规则）：局部排布立刻作用于「所右键的框」。
+    if (!sel.frames.has(frame.id)) {
+      sel.frames = new Set([frame.id])
+      sel.nodes.clear()
+      sel.edges.clear()
+    }
     items.push(
       isProject
         ? { label: view.t('frameNewTask'), run: () => actions.frameNewTask(frame) }
@@ -1429,6 +1522,9 @@ export function buildCtxMenu(detail, actions) {
         ? { label: view.t('frameAddProject'), run: () => actions.frameAddProject(frame) }
         : { label: view.t('frameJumpTasks'), run: () => actions.frameJump(frame) },
       { label: view.t('frameSelectMembers'), run: () => actions.frameSelectMembers(frame) },
+      null,
+      { label: view.t('frameRelayout'), run: () => actions.relayoutFrame(frame) },
+      layoutMenuItems(actions),
       null,
       { label: view.t('frameDelete'), danger: true, run: () => actions.frameDelete(frame) }
     )
@@ -1464,10 +1560,11 @@ export function buildCtxMenu(detail, actions) {
       // 绑定模型：解绑=从画布移除，Orca 里的会话原样保留（区别于隐藏/删除）。
       { label: view.t('unbindMenu'), run: () => actions.unbind(nodeId) }
     )
-    // 多选（框选）时：整组装进项目框或群聊框。
+    // 多选（框选）时：整组装进项目框或群聊框；也能只对选中做局部排布。
     if (sel.nodes.size > 1) items.push(null,
       { label: view.t('frameAddToProject'), run: () => actions.addToProjectBox() },
-      { label: view.t('frameAddToGroup'), run: () => actions.addToGroupBox() })
+      { label: view.t('frameAddToGroup'), run: () => actions.addToGroupBox() },
+      layoutMenuItems(actions))
     showCtxMenu(clientX, clientY, items)
     return
   }
@@ -1489,7 +1586,8 @@ export function buildCtxMenu(detail, actions) {
     { label: view.t('menuNewGroupFrame'), run: () => actions.newFrame('group', wx, wy) }
   )
   items.push(null,
-    { label: view.t('menuAutoLayout'), run: actions.autoLayout },
+    // 排布：二级菜单（智能/竖向 × 全部/选中）；框选后自动多出「选中」两项。
+    layoutMenuItems(actions),
     { label: view.t('menuFit'), run: actions.fit },
     { label: live.routing === 'pcb' ? view.t('menuRoutingBezier') : view.t('menuRoutingPcb'), run: actions.toggleRouting })
   if (live.hidden.length > 0) {

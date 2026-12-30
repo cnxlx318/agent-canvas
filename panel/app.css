@@ -776,6 +776,15 @@ kbd {
 .ctxmenu[hidden] {
   display: none;
 }
+#ctxsub {
+  z-index: 41;
+  min-width: 170px;
+}
+.ctx-caret {
+  margin-left: auto;
+  color: var(--orca-muted-foreground);
+  font-size: 11px;
+}
 .ctx-item {
   display: flex;
   justify-content: space-between;

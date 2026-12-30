@@ -2,8 +2,9 @@
 /* global orca */
 'use strict'
 import { ask, board, cam, live, nodeSize, persistEdits, persistFrames, persistView, pushHistory, redo, sel, STATES, ui, undo, view, toast, clearCssCache } from './state.js'
-import { centerOn, computeBounds, draw, fitView, nodePosOf, resize, worldToScreen } from './render.js'
-import { applyI18n, askChoice, askConfirm, askText, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, openModelPicker, promptEdgeLabel, readAsBase64, renderGroups, renderInbox, renderTemplates } from './ui.js'
+import { centerOn, computeBounds, draw, fitView, focusRect, nodePosOf, resize, worldToScreen } from './render.js'
+import { layoutMenuItems, applyI18n, askChoice, askConfirm, askText, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, openModelPicker, promptEdgeLabel, readAsBase64, renderGroups, renderInbox, renderTemplates } from './ui.js'
+import { fitFramesToMembers, layoutVertical, otherFrameNodeIds, relayoutFrame, scopeBounds, smartLayout } from './layout.js'
 import { iconUri } from './model-icons.js'
 
 const $ = (id) => document.getElementById(id)
@@ -188,7 +189,7 @@ $('btnUndo').addEventListener('click', () => {
 $('btnRedo').addEventListener('click', () => {
   if (!redo()) toast('—')
 })
-$('btnLayout').addEventListener('click', autoLayout)
+$('btnLayout').addEventListener('click', () => autoLayout({ scope: 'all' }))
 $('btnNew').addEventListener('click', () => openCreate(null))
 $('btnRefresh').addEventListener('click', async () => {
   $('btnRefresh').disabled = true
@@ -402,6 +403,7 @@ window.addEventListener('keydown', (event) => {
     if (ui.linkFrom) return ((ui.linkFrom = null), draw())
     sel.nodes.clear()
     sel.edges.clear()
+    sel.frames.clear()
     return draw()
   }
   if (event.key === 'F1') {
@@ -438,6 +440,7 @@ window.addEventListener('keydown', (event) => {
   if (mod && (event.key === 'a' || event.key === 'A') && !typing) {
     event.preventDefault()
     for (const id of live.order) if (!live.nodes.get(id)._hidden) sel.nodes.add(id)
+    sel.frames = new Set(live.frames.map((f) => f.id))
     window.dispatchEvent(new Event('selection:changed'))
     return draw()
   }
@@ -659,7 +662,20 @@ async function newBoxFromSelection(ids, kind = 'project') {
 function ctxActions() {
   return {
     create: (kind, x, y) => openCreate(null, { x, y }, kind),
-    autoLayout: () => autoLayout(),
+    autoLayout: (opts) => autoLayout(opts ?? { scope: 'all' }),
+    relayoutFrame: (frame) => {
+      const members = (live._frameMembers?.[frame.id] ?? frame.members ?? []).filter((id) => live.nodes.get(id) && !live.nodes.get(id)._hidden)
+      if (members.length === 0) {
+        toast(view.t('layoutNothing'), true)
+        return
+      }
+      pushHistory()
+      relayoutFrame(frame)
+      persistEdits()
+      persistFrames()
+      draw()
+      toast(view.t('layoutFrameDone', frame.name))
+    },
     fit: () => fitView(),
     toggleRouting: async () => {
       live.routing = live.routing === 'pcb' ? 'bezier' : 'pcb'
@@ -826,10 +842,11 @@ window.addEventListener('edge:created', (event) => {
   void openLabelForEdge(from, to)
 })
 
-// Click anywhere outside the menu closes it.
+// Click anywhere outside the menu closes it（二级菜单 #ctxsub 也算「菜单内部」）.
 window.addEventListener('pointerdown', (event) => {
   const menu = $('ctxmenu')
-  if (!menu.hidden && !menu.contains(event.target)) hideCtxMenu()
+  const sub = $('ctxsub')
+  if (!menu.hidden && !menu.contains(event.target) && !(sub && sub.contains(event.target))) hideCtxMenu()
 })
 
 // 小节点轻交互：选中一个可对话的节点时，其下方浮现「输入+发送」条（状态灯=会话状态）。
@@ -944,42 +961,48 @@ window.addEventListener('canvas:changed', () => {
   draw()
 })
 
-function autoLayout() {
-  // Layered left→right by dependency depth; isolated nodes keep their row order.
+/** 排布入口。
+ *  mode 'smart'：整块装箱——大框连同框内成员当成一个块、自适应尺寸，块与块之间互不重叠；
+ *  mode 'vertical'：保留的旧式依赖分层竖排（只动节点）。
+ *  scope 'all' 排画布上的一切；scope 'selection' 只排框选到的节点与大框，框外的原样不动。 */
+function autoLayout({ mode = 'smart', scope = 'all' } = {}) {
+  const frameSel = sel.frames.size > 0
+  const nodeSel = sel.nodes.size > 0
+  if (scope === 'selection' && !frameSel && !nodeSel) {
+    toast(view.t('layoutNeedSel'), true)
+    return
+  }
+  const members = live._frameMembers ?? {}
+  const frames = live.frames.filter((f) => scope !== 'selection' || sel.frames.has(f.id))
+  // 未选中的大框：成员留在原地，不能被局部排布搬走（否则等于拆了别人的分组）。
+  const others = scope === 'selection' ? otherFrameNodeIds(frames) : new Set()
+  // 选中的框连带其成员一起排（成员随框走）；节点选择集并入范围。
+  const picked = new Set(sel.nodes)
+  for (const f of frames) for (const id of members[f.id] ?? []) picked.add(id)
+  const visible = (id) => Boolean(live.nodes.get(id)) && !live.nodes.get(id)._hidden && !others.has(id)
+  const skipped = scope === 'selection' ? live.order.filter((id) => picked.has(id) && others.has(id)).length : 0
+  const ids = (scope === 'selection' ? live.order.filter((id) => picked.has(id)) : live.order).filter(visible)
+  if (ids.length === 0 && frames.length === 0) {
+    toast(skipped > 0 ? view.t('layoutAllInOtherFrame', skipped) : view.t('layoutNothing'), true)
+    return
+  }
   pushHistory()
-  const depth = new Map()
-  const out = new Map()
-  for (const e of live.edges) {
-    const list = out.get(e.from) ?? []
-    list.push(e.to)
-    out.set(e.from, list)
-  }
-  const visit = (id, guard) => {
-    if (depth.has(id)) return depth.get(id)
-    if (guard.has(id)) return 0
-    guard.add(id)
-    const parents = live.edges.filter((e) => e.to === id).map((e) => e.from)
-    const d = parents.length === 0 ? 0 : Math.max(...parents.map((p) => visit(p, guard))) + 1
-    depth.set(id, d)
-    return d
-  }
-  for (const id of live.order) visit(id, new Set())
-  const columns = new Map()
-  for (const id of live.order) {
-    const d = depth.get(id) ?? 0
-    const list = columns.get(d) ?? []
-    list.push(id)
-    columns.set(d, list)
-  }
-  const sortedDepths = [...columns.keys()].sort((a, b) => a - b)
-  for (const d of sortedDepths) {
-    const ids = columns.get(d)
-    ids.forEach((id, index) => {
-      live.layout.set(id, { x: d * 280, y: index * 150 })
-    })
+  const box = scope === 'selection' ? scopeBounds(ids, frames) : null
+  const origin = box ? { x: box.x0, y: box.y0 } : { x: 0, y: 0 }
+  if (mode === 'vertical') {
+    layoutVertical(ids, origin)
+    // 竖向只动节点：选中的框重新贴合自己的成员，归属不丢。
+    fitFramesToMembers(frames)
+  } else {
+    smartLayout({ frameIds: scope === 'selection' ? new Set(frames.map((f) => f.id)) : null, nodeIds: scope === 'selection' ? new Set(ids) : null, origin })
   }
   persistEdits()
-  fitView()
+  persistFrames()
+  draw()
+  // 局部排布只看排完的那块；全量排布才缩放到整个画布。
+  if (box) focusRect(box.x0, box.y0, box.x1, box.y1)
+  else fitView()
+  toast(skipped > 0 ? view.t('layoutDoneSkipped', ids.length, frames.length, skipped) : view.t('layoutDone', ids.length, frames.length))
 }
 
 // ---------- update channel ----------
