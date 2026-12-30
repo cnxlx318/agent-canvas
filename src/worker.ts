@@ -734,9 +734,9 @@ function k(base: string): string {
         botHome: true,
         steps: offer.steps,
         source: 'offer',
-        // 占位也要带模板归属：模板板按 n.template 过滤，缺了它这个节点永远不显示
-        //（实测：在模板板建的 Bot 卡片，offer/layout/绑定都在，画布上却看不到）。
-        template: store.nodeTemplates[`offer:${offer.key}`] ?? null,
+        // 占位的模板归属：offer 本就存在该板的按键下（按板隔离），没有显式归属时
+        // 归属当前板——修复"模板板上建的卡片永远看不到"（旧数据没有归属，同样兜住）。
+        template: store.nodeTemplates[`offer:${offer.key}`] ?? (store.boardId !== MAIN_BOARD_ID ? store.boardId : null),
       })
     }
     if (agents.length > 0) snapshot.agents = agents
