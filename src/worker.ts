@@ -24,6 +24,8 @@ const K_LAYOUT = 'layout'
 const K_EDGES = 'edges'
 const K_GROUPS = 'groups'
 const K_OFFERS = 'offers'
+/** 代发建卡失败的 Bot 拉黑表（全局键：坏会话是 Orca 侧事实）：bot 名 → { reason, until }。 */
+const K_PROXY_FAIL = 'proxyFailures'
 const K_AUDIT = 'audit'
 const K_FLOWS = 'flows'
 const K_VIEWS = 'views'
@@ -86,17 +88,34 @@ export type Deps = {
 export const testHooks: { deps: Deps } = { deps: realDeps() }
 
 /** 借一只现有 Bot 的会话代发 `orca bot create --offer`：宿主只认 Bot 会话发的创建卡片，
- *  而插件 worker 被身份门拒绝（"Run this from a bot's chat."）。实测 agent send 能投进
- *  Bot 的 Home 会话；逐只尝试并短暂 wait 探活，跳过秒回失败的（会话模型坏了的 Bot
- *  会立刻 error），卡片出现在能干活的那只 Bot 的聊天里，由主人点「创建 Bot」确认。 */
+ *  插件 worker 被身份门拒绝（"Run this from a bot's chat."）。三种会话行为都拿真会话实测：
+ *  模型已失效的会话收到消息 ~1 秒就在转写里落一条 error（实测原话 "Claude couldn't use
+ *  claude-opus-5-6. Pick another model and send again."），而 `agent wait` 对排队中的健康
+ *  会话返回 timed_out/submitted —— wait 不能作为可用判据。所以发完轮询转写（agent read）：
+ *  我们那条消息之后出现 error → 拉黑该 Bot 6 小时（全局键）换下一只；没有 error → 收单
+ *  成功（卡片可能排在长任务后面，由主人在 Bot 聊天里确认）。全程 orca.log 进宿主日志。 */
 async function proxyOfferViaBot(
+  orca: OrcaWorkerApi,
   botName: string,
   botPurpose: string,
   agent?: string,
   template?: string
 ): Promise<{ ok: true; bot: string } | { ok: false; reason: string }> {
+  // 测试 mock 的假 orca 对象可能没有 log；真 workerApi 一定有——尽力而为。
+  const log = (m: string) => {
+    try {
+      orca.log(`[建卡代发] ${m}`)
+    } catch {
+      /* ignore */
+    }
+  }
   const bots = await testHooks.deps.botList()
   if (!bots || bots.length === 0) return { ok: false, reason: '本机还没有任何 Bot：创建卡片需借现有 Bot 的会话代发起。请先在 Orca 里建一只 Bot' }
+  // 拉黑表（坏会话是 Orca 侧事实，与画布无关，存全局键）：bot 名 → { reason, until }。
+  const blRaw = (await orca.storage.get(K_PROXY_FAIL)) as Record<string, { reason?: string; until?: number }> | undefined
+  const blacklist: Record<string, { reason: string; until: number }> = {}
+  const now = Date.now()
+  for (const [name, v] of Object.entries(blRaw ?? {})) if (typeof v?.until === 'number' && v.until > now) blacklist[name] = { reason: String(v.reason ?? ''), until: v.until }
   const quote = (s: string) => `"${s.replace(/["\\`$]/g, '')}"`
   const cmd = ['orca bot create --offer --name', quote(botName), '--purpose', quote(botPurpose)]
   if (template) cmd.push('--template', template)
@@ -104,6 +123,10 @@ async function proxyOfferViaBot(
   let lastReason = ''
   for (const b of bots) {
     if (b.paused) continue
+    if (blacklist[b.name]) {
+      lastReason = `「${b.name}」近期代发失败（${blacklist[b.name].reason}），暂跳过`
+      continue
+    }
     const chats = await testHooks.deps.run<{ chats?: { id?: string; title?: string }[] }>(['bot', 'chats', '--bot', b.name], 10_000)
     if (!chats.ok) {
       lastReason = `「${b.name}」的会话读不到：${chats.message || chats.code}`
@@ -115,21 +138,38 @@ async function proxyOfferViaBot(
       lastReason = `「${b.name}」没有可用会话`
       continue
     }
-    const text = `【无限画布请求】请在本会话中原样执行下面这条命令（不要改动任何参数），它会向主人发出新 Bot「${botName}」的创建卡片；执行完只回复一行说明卡片是否已发出。\n${cmd.join(' ')}`
+    const marker = `【无限画布建卡请求 ${Date.now().toString(36)}】`
+    const text = `${marker} 请在本会话中原样执行下面这条命令（不要改动任何参数），它会向主人发出新 Bot「${botName}」的创建卡片；执行完只回复一行说明卡片是否已发出。\n${cmd.join(' ')}`
     const send = await testHooks.deps.run<{ receipt?: { requestId?: string } }>(['agent', 'send', sid, text], 15_000)
     if (!send.ok) {
       lastReason = `投给「${b.name}」失败：${send.message || send.code}`
+      log(`send 失败 bot=${b.name} sid=${sid}: ${send.message || send.code}`)
       continue
     }
-    const rid = send.result?.receipt?.requestId
-    if (rid) {
-      // 只探最短时间内秒回失败的会话（模型坏了的 bot 会立刻 error）；超时=还在排队/干活，算可用。
-      const wait = await testHooks.deps.run<{ status?: string; outcome?: string }>(['agent', 'wait', rid, '--timeout', '5'], 9_000)
-      if (wait.ok && wait.result.status === 'done' && wait.result.outcome === 'failure') {
-        lastReason = `「${b.name}」的会话无法执行（可能模型不可用）`
-        continue
-      }
+    // 轮询转写最多 6 轮：坏会话的 error 一两秒就落账；读到 marker 之后的 error 即判坏。
+    let dead: string | null = null
+    for (let round = 0; round < 6 && !dead; round++) {
+      const nap = Promise.withResolvers<void>()
+      setTimeout(nap.resolve, 1500)
+      await nap.promise
+      const read = await testHooks.deps.run<{ entries?: { kind?: string; text?: string }[] }>(['agent', 'read', sid, '--limit', '3'], 10_000)
+      if (!read.ok) break
+      const entries = read.result.entries ?? []
+      let mi = -1
+      for (let i = entries.length - 1; i >= 0; i--) if ((entries[i].text ?? '').includes(marker)) { mi = i; break }
+      if (mi < 0) continue
+      const err = entries.slice(mi + 1).find((e) => e.kind === 'error')
+      if (err) dead = (err.text ?? '会话执行失败').slice(0, 140)
+      else break // marker 已落账、后面没有 error：本轮健康（卡片排队执行中）
     }
+    if (dead) {
+      blacklist[b.name] = { reason: dead, until: Date.now() + 6 * 3600_000 }
+      await orca.storage.set(K_PROXY_FAIL, jsonSafe(blacklist))
+      lastReason = `「${b.name}」的会话执行失败：${dead}`
+      log(`转写核验失败，拉黑 6h bot=${b.name} sid=${sid}: ${dead}`)
+      continue
+    }
+    log(`代发收单成功 bot=${b.name} sid=${sid}`)
     return { ok: true, bot: b.name }
   }
   return { ok: false, reason: `没有可用的 Bot 会话来代发创建卡片${lastReason ? `（${lastReason}）` : ''}` }
@@ -1433,7 +1473,7 @@ function k(base: string): string {
       if (!r.ok && /from a bot's chat/i.test(r.message ?? '')) {
         // 宿主只让 Bot 会话发创建卡片（插件 worker 不是）。实测 agent send 可达：
         // 借一只现有 Bot 的会话代发起，卡片出现在它的聊天里，由主人在 Orca 点确认。
-        const proxy = await proxyOfferViaBot(botName, botPurpose, agent, template)
+        const proxy = await proxyOfferViaBot(orca, botName, botPurpose, agent, template)
         if (proxy.ok) {
           sent = true
           viaBot = proxy.bot
