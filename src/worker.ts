@@ -444,15 +444,15 @@ function k(base: string): string {
   async function ensureLoaded(): Promise<void> {
     store.layout = await loadLayout(orca, k(K_LAYOUT))
     store.edges = await loadCustomEdges(orca, k(K_EDGES))
-    store.groups = await loadGroups(orca, k(K_GROUPS))
+    store.groups = await loadGroups(orca, K_GROUPS)
     store.offers = await loadOffers(orca, k(K_OFFERS))
-    store.flows = await loadFlows(orca, k(K_FLOWS))
+    store.flows = await loadFlows(orca, K_FLOWS)
     store.audit = await loadAudit(orca, k(K_AUDIT))
     store.views = await loadRecord<NodeView>(orca, k(K_VIEWS))
     store.notes = await loadRecord<string>(orca, k(K_NOTES))
     store.stepLists = await loadRecord<StepItem[]>(orca, k(K_STEPS))
     store.hidden = await loadArray<string>(orca, k(K_HIDDEN))
-    store.userTpls = await loadArray<UserTemplate>(orca, k(K_USER_TPLS))
+    store.userTpls = await loadArray<UserTemplate>(orca, K_USER_TPLS)
     const routing = await orca.storage.get(k(K_ROUTING))
     store.routing = routing === 'bezier' ? 'bezier' : 'pcb'
     store.frames = await loadArray<CanvasFrame>(orca, k(K_FRAMES))
@@ -460,6 +460,52 @@ function k(base: string): string {
     store.boards = boards && typeof boards === 'object' && !Array.isArray(boards) ? (boards as Record<string, string>) : {}
     const nt = await orca.storage.get(K_NODE_TEMPLATES)
     store.nodeTemplates = nt && typeof nt === 'object' && !Array.isArray(nt) ? (nt as Record<string, string>) : {}
+    await mergeStrandedCatalogEntries()
+  }
+
+  /** One merge per worker session: 模板/流程/分组 used to be board-namespaced (a bug — the
+   *  catalog is global). Entries saved while a template board was open live under
+   *  `<boardId>:userTemplates` etc.; fold them into the global keys and drop the strays,
+   *  so templates the person thought were "lost" come back on the main board. */
+  let catalogMerged = false
+  async function mergeStrandedCatalogEntries(): Promise<void> {
+    if (catalogMerged) return
+    catalogMerged = true
+    // best-effort: an older host without storage.keys() simply skips the merge.
+    if (typeof orca.storage.keys !== 'function') return
+    let all: string[] = []
+    try {
+      all = (await orca.storage.keys()) ?? []
+    } catch {
+      return
+    }
+    const touched = new Set<string>()
+    for (const key of all) {
+      // Namespaced keys are `${boardId}:${base}`; board ids themselves carry colons
+      // (tpl-user:xyz) → match on the segment after the LAST colon.
+      const base = key.slice(key.lastIndexOf(':') + 1)
+      if (!key.includes(':')) continue
+      if (base !== K_USER_TPLS && base !== K_FLOWS && base !== K_GROUPS) continue
+      const stray = await orca.storage.get(key)
+      if (!Array.isArray(stray) || stray.length === 0) {
+        await orca.storage.delete(key).catch(() => undefined)
+        continue
+      }
+      if (base === K_USER_TPLS) mergeById(store.userTpls, stray as UserTemplate[])
+      else if (base === K_FLOWS) mergeById(store.flows, stray as CanvasTemplate[])
+      else mergeById(store.groups, stray as CanvasGroup[])
+      touched.add(base)
+      await orca.storage.delete(key).catch(() => undefined)
+    }
+    if (touched.has(K_USER_TPLS)) await orca.storage.set(K_USER_TPLS, jsonSafe(store.userTpls))
+    if (touched.has(K_FLOWS)) await orca.storage.set(K_FLOWS, jsonSafe(store.flows))
+    if (touched.has(K_GROUPS)) await orca.storage.set(K_GROUPS, jsonSafe(store.groups))
+  }
+
+  /** Append entries whose id isn't in `target` yet（按 id 去重合并）. */
+  function mergeById<T extends { id: string }>(target: T[], incoming: T[]): void {
+    const have = new Set(target.map((x) => x.id))
+    for (const item of incoming) if (item && !have.has(item.id)) target.push(item)
   }
 
   async function build(): Promise<CanvasStatePayload> {
@@ -915,7 +961,7 @@ function k(base: string): string {
     await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
     await orca.storage.set(k(K_VIEWS), jsonSafe(store.views))
     await orca.storage.set(k(K_NOTES), jsonSafe(store.notes))
-    await orca.storage.set(k(K_GROUPS), jsonSafe(store.groups))
+    await orca.storage.set(K_GROUPS, jsonSafe(store.groups))
     await audit('node.delete', `工作区 ${node.name} 已由 Orca 删除`)
     void refresh(true)
     return { ok: true }
@@ -934,7 +980,7 @@ function k(base: string): string {
       steps: (Array.isArray(steps) ? steps : []).map((s) => String(s).trim()).filter(Boolean).slice(0, 40),
       createdAt: Date.now(),
     })
-    await orca.storage.set(k(K_USER_TPLS), jsonSafe(store.userTpls))
+    await orca.storage.set(K_USER_TPLS, jsonSafe(store.userTpls))
     await audit('template.save', title)
     return { ok: true, id }
   })
@@ -945,7 +991,7 @@ function k(base: string): string {
     const removed = store.userTpls.find((t) => t.id === id)
     if (!removed) return { ok: false, reason: '模板不存在，可能已被删除' }
     store.userTpls = store.userTpls.filter((t) => t.id !== id)
-    await orca.storage.set(k(K_USER_TPLS), jsonSafe(store.userTpls))
+    await orca.storage.set(K_USER_TPLS, jsonSafe(store.userTpls))
     await audit('template.delete', removed.name)
     return { ok: true }
   })
@@ -958,7 +1004,7 @@ function k(base: string): string {
     } else {
       store.groups.push({ id: saved, name, members })
     }
-    await orca.storage.set(k(K_GROUPS), jsonSafe(store.groups))
+    await orca.storage.set(K_GROUPS, jsonSafe(store.groups))
     await audit(id ? 'group.update' : 'group.save', `${name}（${members.length} 个节点）`)
     void refresh(true)
     return { ok: true, id: saved } as const
@@ -968,7 +1014,7 @@ function k(base: string): string {
     await ensureLoaded()
     const g = store.groups.find((x) => x.id === id)
     store.groups = store.groups.filter((x) => x.id !== id)
-    await orca.storage.set(k(K_GROUPS), jsonSafe(store.groups))
+    await orca.storage.set(K_GROUPS, jsonSafe(store.groups))
     if (g) await audit('group.delete', g.name)
     void refresh(true)
     return { ok: true } as const
@@ -1335,7 +1381,20 @@ function k(base: string): string {
       purpose: t.purpose,
       steps: t.steps,
     }))
-    return { templates: [...TEMPLATES, ...fromGroups, ...store.flows, ...fromUser] }
+    // jsonSafe: a member whose node left the snapshot carries purpose: undefined, and the host
+    // rejects a non-JSON response — the panel then sees no templates at all.
+    return jsonSafe({ templates: [...TEMPLATES, ...fromGroups, ...store.flows, ...fromUser] })
+  })
+
+  // Delete an imported flow template（流程模板可删）.
+  orca.panels.handle('flow.delete', async ({ id }) => {
+    await ensureLoaded()
+    const removed = store.flows.find((f) => f.id === id)
+    if (!removed) return { ok: false, reason: '流程模板不存在，可能已被删除' }
+    store.flows = store.flows.filter((f) => f.id !== id)
+    await orca.storage.set(K_FLOWS, jsonSafe(store.flows))
+    await audit('flow.delete', removed.name)
+    return { ok: true }
   })
 
   // Tick a create card's checklist; the ticks live on the offer until Orca's own bot takes over.
@@ -1466,7 +1525,7 @@ function k(base: string): string {
       members,
       flowEdges: edges,
     })
-    await orca.storage.set(k(K_FLOWS), jsonSafe(store.flows))
+    await orca.storage.set(K_FLOWS, jsonSafe(store.flows))
     await audit('flow.import', `${name}（${members.length} 个节点）`)
     return { ok: true, id }
   })
@@ -1627,7 +1686,7 @@ function k(base: string): string {
     }
     if (groups) {
       store.groups = groups
-      await orca.storage.set(k(K_GROUPS), jsonSafe(groups))
+      await orca.storage.set(K_GROUPS, jsonSafe(groups))
     }
     void refresh(true)
     return { ok: true } as const

@@ -153,6 +153,8 @@ declare module 'orca' {
     }
     /** Drop a flow template: one create card per member, laid out around the drop point. */
     'flow.drop': { input: { id: string; x: number; y: number }; output: { ok: boolean; created: number; reason?: string } }
+    /** Delete an imported flow template. */
+    'flow.delete': { input: { id: string }; output: { ok: boolean; reason?: string } }
   }
 
   interface PluginPanelEvents {

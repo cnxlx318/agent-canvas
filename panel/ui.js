@@ -202,17 +202,21 @@ export function renderTemplates() {
     card.setAttribute('role', 'button')
     card.setAttribute('aria-label', `${view.t('templates')}: ${template.name}`)
     card.innerHTML = `<b>${esc(template.name)}</b><span>${esc(template.purpose)}</span>`
-    if (template.kind === 'user') {
+    // 用户模板：编辑 + 删除；流程/导入模板：只删除（内置模板不可动）。
+    if (template.kind === 'user' || template.kind === 'flow' || template.kind === 'group') {
       const tools = document.createElement('span')
       tools.className = 'tpl-tools'
-      const edit = document.createElement('button')
-      edit.className = 'ghost small'
-      edit.textContent = '✎'
-      edit.title = view.t('edit')
-      edit.addEventListener('click', (e) => {
-        e.stopPropagation()
-        openTemplateEditor(template)
-      })
+      if (template.kind === 'user') {
+        const edit = document.createElement('button')
+        edit.className = 'ghost small'
+        edit.textContent = '✎'
+        edit.title = view.t('edit')
+        edit.addEventListener('click', (e) => {
+          e.stopPropagation()
+          openTemplateEditor(template)
+        })
+        tools.append(edit)
+      }
       const del = document.createElement('button')
       del.className = 'ghost small'
       del.textContent = '✕'
@@ -220,14 +224,14 @@ export function renderTemplates() {
       del.addEventListener('click', async (e) => {
         e.stopPropagation()
         if (!(await askConfirm({ title: view.t('tplDelete'), message: view.t('tplDeleteConfirm', template.name) }))) return
-        const answer = await ask('canvas.templateDelete', { id: template.id })
+        const answer = await ask(template.kind === 'flow' ? 'flow.delete' : template.kind === 'group' ? 'canvas.groupDelete' : 'canvas.templateDelete', { id: template.id })
         if (answer?.ok) {
           live.templates = live.templates.filter((t) => t.id !== template.id)
-          renderTemplates()
+          await window.__canvasReloadTemplates?.()
           toast(view.t('tplDelete') + ' ✓')
         } else if (answer?.reason) toast(String(answer.reason), true)
       })
-      tools.append(edit, del)
+      tools.append(del)
       card.append(tools)
     }
     card.addEventListener('dragstart', (e) => {

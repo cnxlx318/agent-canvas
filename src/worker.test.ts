@@ -383,6 +383,36 @@ test('checklist ticks drive the progress and persist across reloads', async () =
   await second.deactivate()
 })
 
+test('templates saved on a template board by an older build are merged back on load', async () => {
+  fixture()
+  const stranded = [{ id: 'user:stranded', name: '丢失的模板', purpose: '旧版存在模板板上', steps: ['找回'], createdAt: 1 }]
+  const h = mockHost({
+    storage: { 'tpl-user:old:userTemplates': stranded },
+    settings: { notifyOnAttention: false },
+  })
+  const worker = await mountWorker(main, { host: h })
+  await state(worker)
+  const list = await worker.request('canvas.templates')
+  assert.ok(list.templates.some((t) => t.id === 'user:stranded'), '旧版遗留在模板板键里的模板必须并回主画布')
+  await worker.deactivate()
+})
+
+test('templates are a global catalog: saved on a template board, visible on the main board', async () => {
+  fixture()
+  const worker = await mountWorker(main, { host: host() })
+  // 打开一个模板画布（board 切换会把存储键加前缀）；在这里保存模板。
+  await state(worker, 'tpl-user:demo')
+  const saved = await worker.request('canvas.templateSave', { name: '模板板里存的', purpose: '全局目录', steps: ['一'] })
+  assert.equal(saved.ok, true)
+  // 切回主画布：目录必须看得见这条（曾经的 bug：写进了 tpl-user:demo:userTemplates，主画布永远看不到）。
+  await state(worker)
+  const list = await worker.request('canvas.templates')
+  assert.ok(list.templates.some((t) => t.id === String(saved.id)), '模板保存后主画布必须可见')
+  const gone = await worker.request('canvas.templateDelete', { id: String(saved.id) })
+  assert.equal(gone.ok, true, '主画布里删除必须命中')
+  await worker.deactivate()
+})
+
 test('user templates save and delete; builtin ones refuse deletion', async () => {
   fixture()
   const worker = await mountWorker(main, { host: host() })
