@@ -1342,7 +1342,12 @@ function k(base: string): string {
       if (agent) args.push('--agent', agent)
       if (template) args.push('--template', template)
       const r = await testHooks.deps.run<Record<string, unknown>>(args, 20_000)
-      if (!r.ok) return { ok: false, reason: `创建卡片未能发出：${r.message || r.code}` }
+      if (!r.ok) {
+        // Orca only lets a bot's own chat post a create card (`Run this from a bot's chat.`) — a
+        // plugin worker is not one, so this path is host-gated, not broken. Point at the real door.
+        const gated = /from a bot's chat/i.test(r.message ?? '')
+        return { ok: false, reason: gated ? '新建 Bot 需由 Orca 的 Bot 会话发起（画布无此权限）：请在 Orca 里建好 Bot，再用「从已创建中选取」接入画布' : `创建卡片未能发出：${r.message || r.code}` }
+      }
       // A checklist rides along with the card — builtin or person-made templates both qualify;
       // the ticks later drive the node's progress bar (需求 4/5, 选择 C).
       const tplSteps = TEMPLATES.find((t) => t.id === template)?.steps ?? store.userTpls.find((t) => t.id === template)?.steps
@@ -1529,6 +1534,18 @@ function k(base: string): string {
   orca.panels.handle('agent.installed', async () => {
     const agents = await testHooks.deps.agentsInstalled()
     return { ok: true, agents }
+  })
+
+  /** The whole Orca bot roster for the create form's 从已创建中选取 — read live, never from the
+   *  canvas node list: on a template board (or a fresh canvas) no bot has been dropped yet, so
+   *  the old node-derived list there was always empty. */
+  orca.panels.handle('bot.registry', async () => {
+    const bots = await testHooks.deps.botList()
+    if (bots === null) return { ok: false, reason: 'orca bot list 不可用', bots: [] }
+    return jsonSafe({
+      ok: true,
+      bots: bots.map((b) => ({ name: b.name, agent: b.agent ?? null, specialty: (b.specialty ?? '').slice(0, 80) })),
+    })
   })
 
   // The model / effort actually saved for a bot: Orca stages the pick on the bot's session

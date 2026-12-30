@@ -1630,7 +1630,7 @@ export async function openCreate(template, at, kind, prefill) {
       <button data-kind="bot" aria-pressed="true">${esc(view.t('kindBot'))}</button>
       <button data-kind="worktree" aria-pressed="false">${esc(view.t('kindWorktree'))}</button>
       <button data-kind="project" aria-pressed="false">${esc(view.t('kindProject'))}</button>
-      <button data-kind="chat" aria-pressed="false" aria-disabled="true" title="${esc(view.t('chatNeedsDesktop'))}">${esc(view.t('kindChat'))}</button>
+      <button data-kind="chat" aria-pressed="false" title="${esc(view.t('kindChatHint'))}">${esc(view.t('kindChat'))}</button>
     </div>
     <div class="seg" id="botPickSeg" role="group" aria-label="${esc(view.t('botSource'))}">
       <button data-src="existing" aria-pressed="true">${esc(view.t('pickExisting'))}</button>
@@ -1665,6 +1665,10 @@ export async function openCreate(template, at, kind, prefill) {
     </div>`
   kind = kind ?? 'bot'
   const seg = card.querySelectorAll('[data-kind]')
+  // Bot 名册直接读 Orca（bot.registry）：画布上没摆过 bot 的板子以前永远显示「还没有 Bot」。
+  const reg = await ask('bot.registry', {})
+  const roster = reg?.ok ? reg.bots : []
+  if (reg && !reg.ok && reg.reason) toast(String(reg.reason), true)
   const rows = {
     name: card.querySelector('#rowName'),
     purpose: card.querySelector('#rowPurpose'),
@@ -1676,18 +1680,16 @@ export async function openCreate(template, at, kind, prefill) {
     botPick: card.querySelector('#rowBotPick'),
     botSeg: card.querySelector('#botPickSeg'),
   }
-  let botSource = 'existing'
+  // 名册为空 → 直接进「创建全新 Bot」，别让空下拉挡路。
+  let botSource = roster.length ? 'existing' : 'new'
   const botPick = card.querySelector('#fBotPick')
-  const fillBotPick = () => {
-    const names = [...live.nodes.values()].filter((n) => n.bot).map((n) => n.bot)
-    const uniq = [...new Set(names)]
-    botPick.innerHTML = uniq.length
-      ? uniq.map((b) => `<option value="${esc(b)}">${esc(b)}</option>`).join('')
-      : `<option value="">${esc(view.t('noBotsYet'))}</option>`
-  }
-  fillBotPick()
+  botPick.innerHTML = roster.length
+    ? roster.map((b) => `<option value="${esc(b.name)}">${esc(b.name)}${b.agent ? ` — ${esc(b.agent)}` : ''}</option>`).join('')
+    : `<option value="">${esc(view.t('noBotsYet'))}</option>`
   const sync = () => {
     seg.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.kind === kind)))
+    // 来源切换的高亮也要跟着走：以前点了「创建全新 Bot」高亮永远卡在「从已创建中选取」，看着像按钮坏了。
+    card.querySelectorAll('#botPickSeg [data-src]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.src === botSource)))
     const isBot = kind === 'bot'
     rows.botSeg.hidden = !isBot
     rows.botPick.hidden = !isBot || botSource !== 'existing'
@@ -1697,7 +1699,12 @@ export async function openCreate(template, at, kind, prefill) {
     rows.path.hidden = kind !== 'project'
   }
   seg.forEach((b) => b.addEventListener('click', () => {
-    if (b.dataset.kind === 'chat') return toast(view.t('chatNeedsDesktop'), true)
+    // 群聊：CLI/插件都没有建群权限，但画布自己有群聊大框——点了就地建框，不再只是弹提示。
+    if (b.dataset.kind === 'chat') {
+      close()
+      void window.__canvasNewFrame?.('group', positions.x, positions.y)
+      return
+    }
     kind = b.dataset.kind
     sync()
   }))

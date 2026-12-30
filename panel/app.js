@@ -160,6 +160,8 @@ async function loadTemplates() {
   }
 }
 window.__canvasReloadTemplates = loadTemplates
+// 新建节点对话框里的「群聊」直接开一个群聊大框（对话框没有 ctxActions 的作用域）。
+window.__canvasNewFrame = (kind, x, y) => ctxActions().newFrame(kind, x, y)
 // 新建项目成功后立刻重取快照，让项目下拉与画布看到新项目。
 window.__canvasRefresh = () => refresh()
 

@@ -464,6 +464,16 @@ test('built-in templates delete as hidden and restore; any template takes a dele
   await worker.deactivate()
 })
 
+test('bot.registry lists the whole Orca roster even when the canvas has no bot nodes', async () => {
+  fixture()
+  const worker = await mountWorker(main, { host: host() })
+  // 新画布：一个节点都没摆过；对话框的「从已创建中选取」必须仍能拿到 Orca 的 bot 名册。
+  const reg = await worker.request('bot.registry', {})
+  assert.equal(reg.ok, true)
+  assert.deepEqual(reg.bots.map((b) => b.name), ['审查员'], '名册来自 orca bot list，不来自画布节点')
+  await worker.deactivate()
+})
+
 // ---------- full-page canvas entry ----------
 test('the first sidebar-panel request auto-opens the full-page board; later ones do not', async () => {
   fixture()

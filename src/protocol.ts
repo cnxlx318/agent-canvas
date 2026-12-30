@@ -146,6 +146,8 @@ declare module 'orca' {
     'agent.current': { input: { nodeId: string }; output: { ok: boolean; model?: string; effort?: string; reason?: string } }
     /** Agents installed on this machine (live read; the picker offers exactly these). */
     'agent.installed': { input: Record<string, never>; output: { ok: boolean; agents: string[]; reason?: string } }
+    /** The whole Orca bot roster (create form's 从已创建中选取; never derived from canvas nodes). */
+    'bot.registry': { input: Record<string, never>; output: { ok: boolean; bots: { name: string; agent: string | null; specialty: string }[]; reason?: string } }
     /** Change the model / effort: Bot uses `bot set` (future chats + automations, chats switch
      *  on their next turn); a plain agent is relaunched with the new model. */
     'agent.modelSet': { input: { nodeId: string; model?: string; effort?: string; agent?: string }; output: { ok: boolean; reason?: string } }
