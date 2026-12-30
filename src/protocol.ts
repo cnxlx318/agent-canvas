@@ -94,7 +94,8 @@ declare module 'orca' {
         x?: number
         y?: number
       }
-      output: { ok: boolean; reason?: string; worktreeId?: string; pendingCard?: boolean; key?: string }
+      /** viaBot：卡片经哪只现有 Bot 的会话代发（宿主只认 Bot 会话发的创建卡片）。 */
+      output: { ok: boolean; reason?: string; worktreeId?: string; pendingCard?: boolean; key?: string; viaBot?: string | null }
     }
     /** 绑定目录：Orca 侧的 Bot 与会话（按 workspace 归并），每条带 bound（已绑定=在画布上）。
      *  绑定模型：画布创建的自动绑定；Orca 侧创建的默认不上画布，须 node.bind 接入。 */

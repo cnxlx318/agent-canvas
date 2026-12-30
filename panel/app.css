@@ -503,7 +503,8 @@ button:disabled {
 }
 .toast.err {
   border-color: var(--orca-destructive);
-  color: var(--orca-destructive-foreground);
+  /* 主题里 destructive-foreground 有时和底色同深浅（实测红底黑字看不清），固定白字保对比。 */
+  color: #fff;
   background: var(--orca-destructive);
 }
 .warnbar {

@@ -1921,7 +1921,13 @@ export async function openCreate(template, at, kind, prefill) {
     ok.textContent = view.t('create')
     if (answer?.ok) {
       close()
-      toast(answer.pendingCard ? `${view.t('created')} — ${view.t('createdHint')}` : view.t('wtCreated'))
+      toast(
+        answer.viaBot
+          ? view.t('createdViaBot', answer.viaBot)
+          : answer.pendingCard
+            ? `${view.t('created')} — ${view.t('createdHint')}`
+            : view.t('wtCreated')
+      )
     } else if (answer?.reason) {
       toast(String(answer.reason), true)
     }

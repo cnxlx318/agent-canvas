@@ -139,6 +139,38 @@ test('bot creation goes through Orca and shows a pending offer until it exists',
   await worker.deactivate()
 })
 
+test('bot create gated by host → the card goes out through an existing bot chat', async () => {
+  const calls: string[][] = []
+  fixture()
+  // 宿主门复现：直连 bot create --offer 被拒（插件不是 Bot 会话），代理链必须接管。
+  main.testHooks.deps.run = async <T>(args: string[]): Promise<CliResult<T>> => {
+    calls.push(args)
+    if (args[0] === 'bot' && args[1] === 'create') return { ok: false, code: 'invalid_argument', message: "Run this from a bot's chat." }
+    if (args[0] === 'bot' && args[1] === 'chats') return { ok: true, result: { chats: [{ id: 'sess-home', title: 'Home' }] } as T }
+    if (args[0] === 'agent' && args[1] === 'send') return { ok: true, result: { receipt: { requestId: 'req-1' } } as T }
+    if (args[0] === 'agent' && args[1] === 'wait') return { ok: false, code: 'timeout', message: 'still queued' } as CliResult<T>
+    return { ok: true, result: {} as T }
+  }
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  const created = await worker.request('node.create', { kind: 'bot', name: '新员工', purpose: '做测试', x: 10, y: 20 })
+  assert.equal(created.ok, true, `代发起必须成功，实际: ${created.reason}`)
+  assert.equal(created.viaBot, '审查员', '卡片记明经哪只 Bot 代发')
+  assert.ok(created.pendingCard, '画布上挂等待确认的占位节点')
+  const send = calls.find((a) => a[0] === 'agent' && a[1] === 'send')
+  assert.ok(send && String(send[2]).length > 0, '必须真把代发命令投进 Bot 会话')
+  assert.ok(String(send?.[3] ?? '').includes('orca bot create --offer'), '代发内容含完整建卡命令')
+  // 代理也失败时给出理由而不是假装成功。
+  main.testHooks.deps.run = async <T>(args: string[]): Promise<CliResult<T>> => {
+    if (args[0] === 'bot' && args[1] === 'create') return { ok: false, code: 'invalid_argument', message: "Run this from a bot's chat." }
+    return { ok: true, result: { chats: [] } as T }
+  }
+  const dead = await worker.request('node.create', { kind: 'bot', name: '另一个人', purpose: '没会话' })
+  assert.equal(dead.ok, false)
+  assert.ok(String(dead.reason).includes('没有可用的 Bot 会话'), `理由要说清代发失败：${dead.reason}`)
+  await worker.deactivate()
+})
+
 test('the update channel reports a newer patch tag and stays silent once dismissed', async () => {
   fixture()
   main.testHooks.deps.fetchJson = async () => [{ name: 'v0.1.3' }, { name: 'v0.2.0' }, { name: 'not-a-version' }]
