@@ -221,19 +221,30 @@ export function renderTemplates() {
       del.className = 'ghost small'
       del.textContent = '✕'
       del.title = view.t('tplDelete')
-      del.addEventListener('click', async (e) => {
+      del.addEventListener('click', (e) => {
         e.stopPropagation()
-        if (!(await askConfirm({ title: view.t('tplDelete'), message: view.t('tplDeleteConfirm', template.name) }))) return
-        const answer = await ask(template.kind === 'flow' ? 'flow.delete' : template.kind === 'group' ? 'canvas.groupDelete' : 'canvas.templateDelete', { id: template.id })
-        if (answer?.ok) {
-          live.templates = live.templates.filter((t) => t.id !== template.id)
-          await window.__canvasReloadTemplates?.()
-          toast(view.t('tplDelete') + ' ✓')
-        } else if (answer?.reason) toast(String(answer.reason), true)
+        void deleteTemplate(template)
       })
       tools.append(del)
       card.append(tools)
     }
+    // 右键模板 → 编辑菜单（使用/编辑/复制/放到画布/删除，按类型给项）。
+    card.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      const editable = template.kind === 'user'
+      const deletable = template.kind !== 'builtin'
+      const builtinHint = view.lang === 'zh' ? '内置模板' : 'builtin'
+      const items = [
+        { label: view.t('tplMenuUse'), run: () => useTemplate(template) },
+        { label: view.t('tplMenuPlace'), run: () => placeTemplateCenter(template) },
+        null,
+        { label: view.t('edit'), run: () => openTemplateEditor(template), disabled: !editable, hintTitle: builtinHint },
+        { label: view.t('tplMenuDuplicate'), run: () => duplicateTemplate(template) },
+      ]
+      if (deletable) items.push(null, { label: view.t('tplDelete'), danger: true, run: () => deleteTemplate(template) })
+      showCtxMenu(e.clientX, e.clientY, items)
+    })
     card.addEventListener('dragstart', (e) => {
       e.dataTransfer.setData('text/template-id', template.id)
       e.dataTransfer.effectAllowed = 'copy'
@@ -262,6 +273,41 @@ async function useTemplate(template) {
   board.id = boardId
   await window.__canvasRefresh?.()
   openCreate(template)
+}
+
+// ---------- 模板右键菜单的三条操作 ----------
+async function deleteTemplate(template) {
+  if (!(await askConfirm({ title: view.t('tplDelete'), message: view.t('tplDeleteConfirm', template.name) }))) return
+  const name = template.kind === 'flow' ? 'flow.delete' : template.kind === 'group' ? 'canvas.groupDelete' : 'canvas.templateDelete'
+  const answer = await ask(name, { id: template.id })
+  if (answer?.ok) {
+    live.templates = live.templates.filter((t) => t.id !== template.id)
+    await window.__canvasReloadTemplates?.()
+    toast(view.t('tplDelete') + ' ✓')
+  } else if (answer?.reason) toast(String(answer.reason), true)
+}
+
+/** 复制模板：用户模板直接另存一份；内置/流程/分组复制成一个新的用户模板。 */
+async function duplicateTemplate(template) {
+  const name = `${template.name}${view.lang === 'zh' ? ' 副本' : ' copy'}`
+  const answer = await ask('canvas.templateSave', { name, purpose: template.purpose, steps: template.steps })
+  if (answer?.ok) {
+    await window.__canvasReloadTemplates?.()
+    toast(view.t('tplDuplicated', name))
+  } else if (answer?.reason) toast(String(answer.reason), true)
+}
+
+/** 放到画布中央：当前画布直接出创建卡/流程节点，不切模板画布。 */
+async function placeTemplateCenter(template) {
+  const rect = $('view').getBoundingClientRect()
+  const at = { x: (rect.width / 2 - cam.x) / cam.scale - 104, y: (rect.height / 2 - cam.y) / cam.scale - 48 }
+  if (template.members) {
+    const answer = await ask('flow.drop', { id: template.id, x: at.x, y: at.y })
+    if (answer?.ok) toast(`${view.t('created')}：${answer.created}`)
+    else if (answer?.reason) toast(String(answer.reason), true)
+    return
+  }
+  openCreate(template, at)
 }
 
 /** Create/edit a preset template; user templates carry the checklist that later drives the
