@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { orcaCli, type CliResult } from './cli.ts'
 import { buildScene, createsCycle, type AutomationRow, type BotRow, type GateRow, type HostRow, type PsWorktree } from './scene.ts'
-import type { AuditEntry, CanvasEdge, CanvasFrame, CanvasGroup, CanvasNode, CanvasStatePayload, CanvasTemplate, ChatEntry, CreateMeta, FlowMember, LayoutMap, NodeView, OfferRow, SessionUsage, Snapshot, StepItem, UserTemplate } from './model.ts'
+import type { AuditEntry, CanvasEdge, CanvasFrame, CanvasGroup, CanvasNode, CanvasStatePayload, CanvasTemplate, ChatEntry, CreateMeta, FlowMember, LayoutMap, NodeView, OfferRow, ProxyCheck, SessionUsage, Snapshot, StepItem, UserTemplate } from './model.ts'
 import { STATE_META } from './states.ts'
 
 // ---- storage keys ----
@@ -28,6 +28,260 @@ const K_OFFERS = 'offers'
 const K_PROXY_FAIL = 'proxyFailures'
 /** 最近一次验证健康的代发 Bot（模块级，~10 分钟内免重复探活；流程整组放下只探第一只）。 */
 let lastGoodProxy: { name: string; at: number } | null = null
+/** 同步核验（wait+转写窗口）的定性结果。慢死是同步窗口分辨不了的（实测 error 晚
+ *  30 秒+ 才落账、且 error 前先落一条 401 文本的 message——"已开跑"也是假信号）：
+ *  这类一律回 check（待复核占位），由后台 proxyRecheckPass 用 wait 回执定性。 */
+type ProxyVerdict = { ok: true; bot: string; check: ProxyCheck | null } | { ok: false; reason: string }
+
+/** 拉黑表（坏会话是 Orca 侧事实，与画布无关，存全局键）：bot 名 → { reason, until }。 */
+async function loadBlacklist(orca: OrcaWorkerApi): Promise<Record<string, { reason: string; until: number }>> {
+  const blRaw = (await orca.storage.get(K_PROXY_FAIL)) as Record<string, { reason?: string; until?: number }> | undefined
+  const out: Record<string, { reason: string; until: number }> = {}
+  const now = Date.now()
+  for (const [name, v] of Object.entries(blRaw ?? {})) if (typeof v?.until === 'number' && v.until > now) out[name] = { reason: String(v.reason ?? ''), until: v.until }
+  return out
+}
+async function addBlacklist(orca: OrcaWorkerApi, blacklist: Record<string, { reason: string; until: number }>, name: string, reason: string): Promise<void> {
+  blacklist[name] = { reason, until: Date.now() + 6 * 3600_000 }
+  await orca.storage.set(K_PROXY_FAIL, jsonSafe(blacklist))
+}
+async function proxyOfferViaBot(
+  orca: OrcaWorkerApi,
+  botName: string,
+  botPurpose: string,
+  agent?: string,
+  template?: string
+): Promise<ProxyVerdict> {
+  // 测试 mock 的假 orca 对象可能没有 log；真 workerApi 一定有——尽力而为。
+  const log = (m: string) => {
+    try {
+      orca.log(`[建卡代发] ${m}`)
+    } catch {
+      /* ignore */
+    }
+  }
+  const bots = await testHooks.deps.botList()
+  if (!bots || bots.length === 0) return { ok: false, reason: '本机还没有任何 Bot：创建卡片需借现有 Bot 的会话代发起。请先在 Orca 里建一只 Bot' }
+  const blacklist = await loadBlacklist(orca)
+  const quote = (s: string) => `"${s.replace(/["\\`$]/g, '')}"`
+  const cmd = ['orca bot create --offer --name', quote(botName), '--purpose', quote(botPurpose)]
+  if (template) cmd.push('--template', template)
+  else if (agent) cmd.push('--agent', agent)
+  const marker = `【无限画布建卡请求 ${Date.now().toString(36)}】`
+  const text = `${marker} 请在本会话中原样执行下面这条命令（不要改动任何参数），它会向主人发出新 Bot「${botName}」的创建卡片；执行完只回复一行说明卡片是否已发出。\n${cmd.join(' ')}`
+  const findHome = async (name: string): Promise<string | null> => {
+    const chats = await testHooks.deps.run<{ chats?: { id?: string; title?: string }[] }>(['bot', 'chats', '--bot', name], 10_000)
+    if (!chats.ok) return null
+    const home = (chats.result.chats ?? []).find((c) => c.title === 'Home') ?? (chats.result.chats ?? [])[0]
+    return home?.id ?? null
+  }
+  let lastReason = ''
+  // 先试 ~10 分钟内刚验证成功的 Bot（缓存的也可能是慢死后知的，主循环统一核验）。
+  const order = [...bots]
+  if (lastGoodProxy && Date.now() - lastGoodProxy.at < 10 * 60_000 && !blacklist[lastGoodProxy.name]) {
+    const i = order.findIndex((b) => b.name === lastGoodProxy!.name && !b.paused)
+    if (i > 0) order.unshift(order.splice(i, 1)[0])
+    else if (i < 0) lastGoodProxy = null
+  }
+  for (const b of order) {
+    if (b.paused) continue
+    if (blacklist[b.name]) {
+      lastReason = `「${b.name}」近期代发失败（${blacklist[b.name].reason}），暂跳过`
+      continue
+    }
+    const sid = await findHome(b.name)
+    if (!sid) {
+      lastReason = `「${b.name}」没有可用会话`
+      continue
+    }
+    const send = await testHooks.deps.run<{ receipt?: { requestId?: string } }>(['agent', 'send', sid, text], 15_000)
+    if (!send.ok) {
+      lastReason = `投给「${b.name}」失败：${send.message || send.code}`
+      log(`send 失败 bot=${b.name} sid=${sid}: ${send.message || send.code}`)
+      continue
+    }
+    const rid = send.result?.receipt?.requestId ?? null
+    // 同步定性：坏会话 wait 秒回 done/failure（真机实测）→ 拉黑换下一只；
+    // done/success → 真收单；其余（timed_out/排队）→ 交给延迟复核，不在这里赌。
+    let dead: string | null = null
+    if (rid) {
+      const wait = await testHooks.deps.run<{ status?: string; outcome?: string }>(['agent', 'wait', rid, '--timeout', '5'], 9_000)
+      if (wait.ok && wait.result.status === 'done') {
+        if (wait.result.outcome === 'failure') dead = '整轮失败（会话模型可能已失效）'
+        else {
+          lastGoodProxy = { name: b.name, at: Date.now() }
+          log(`代发收单成功 bot=${b.name} sid=${sid}（wait 确认）`)
+          return { ok: true, bot: b.name, check: null }
+        }
+      }
+    }
+    if (!dead) {
+      // 短轮询转写只为快速抓早到的 error；assistant/tool 出现不等于健康（实测 401
+      // 文本先以 message 落账、error 晚 30 秒才落），一律交给复核收尾。
+      for (let round = 0; round < 3; round++) {
+        const nap = Promise.withResolvers<void>()
+        setTimeout(nap.resolve, 1500)
+        await nap.promise
+        const read = await testHooks.deps.run<{ entries?: { kind?: string; text?: string }[] }>(['agent', 'read', sid, '--limit', '5'], 10_000)
+        if (!read.ok) break
+        const entries = read.result.entries ?? []
+        let mi = -1
+        for (let i = entries.length - 1; i >= 0; i--) if ((entries[i].text ?? '').includes(marker)) { mi = i; break }
+        if (mi < 0) continue
+        const err = entries.slice(mi + 1).find((e) => e.kind === 'error')
+        if (err) {
+          dead = (err.text ?? '会话执行失败').slice(0, 140)
+          break
+        }
+        if (entries.slice(mi + 1).some((e) => e.kind === 'tool' || e.kind === 'message')) break
+      }
+    }
+    if (dead) {
+      await addBlacklist(orca, blacklist, b.name, dead)
+      if (lastGoodProxy?.name === b.name) lastGoodProxy = null
+      lastReason = `「${b.name}」的会话执行失败：${dead}`
+      log(`转写核验失败，拉黑 6h bot=${b.name} sid=${sid}: ${dead}`)
+      continue
+    }
+    log(`代发收单待复核 bot=${b.name} sid=${sid}${rid ? ` rid=${rid}` : ''}`)
+    return { ok: true, bot: b.name, check: { bot: b.name, sid, rid, marker, at: Date.now() } }
+  }
+  return { ok: false, reason: `没有可用的 Bot 会话来代发创建卡片${lastReason ? `（${lastReason}）` : ''}` }
+}
+
+/** board → 其 offers 的存储键（主画布=旧平铺键，模板板=带前缀键）。 */
+function offersKey(boardId: string): string {
+  return boardId === MAIN_BOARD_ID ? K_OFFERS : `${boardId}:${K_OFFERS}`
+}
+
+/** 后台复核所有画布里"代发待复核"的占位卡（面板心跳之外独立跑，20 秒一轮）：
+ *  真 bot 已存在=主人确认过 → 清 check；wait done/failure 或转写 marker 后 error=
+ *  慢死实锤 → 拉黑代发 Bot、撤占位、post canvas.error 报 toast；wait done/success=
+ *  转健康（进 10 分钟缓存）；30 分钟仍无定论=放弃跟踪，占位留由人工处理。 */
+type RecheckBoard = {
+  offers: OfferRow[]
+  layout: Record<string, { x: number; y: number }>
+  bindings: Record<string, string> | null
+  templates: Record<string, string>
+}
+type RecheckHooks = {
+  /** 当前画布的内存副本（未加载/不是当前板时返回 null → 走存储读改写）。 */
+  board: (boardId: string) => RecheckBoard | null
+  persistBindings: () => Promise<void>
+  onTouched: () => void
+}
+/** activate 时挂上真实钩子；测试用 testHooks.recheckProxyPending 注入自己的回调。 */
+let recheckHooks: RecheckHooks | null = null
+let rechecking = false
+async function proxyRecheckPass(hooks: RecheckHooks | null): Promise<void> {
+  const orca = workerApi
+  if (!orca || rechecking) return
+  rechecking = true
+  try {
+    const keys = await orca.storage.keys().catch(() => [])
+    const boardKeys = keys.filter((key) => key === K_OFFERS || key.endsWith(`:${K_OFFERS}`))
+    const blacklist = await loadBlacklist(orca)
+    let touched = false
+    for (const offersKeyRaw of boardKeys) {
+      const boardId = offersKeyRaw === K_OFFERS ? MAIN_BOARD_ID : offersKeyRaw.slice(0, -(`:${K_OFFERS}`.length))
+      // 当前画布直接改内存副本（flow.create/flow.drop 可能正持有未落盘的推送，对存储
+      // 做读-改-写会覆盖丢成员——实测丢过成员一）。其他画布没有内存副本，读改写存储。
+      const cur = hooks?.board(boardId) ?? null
+      const raw = cur ? cur.offers : ((await orca.storage.get(offersKeyRaw)) as OfferRow[] | undefined)
+      if (!Array.isArray(raw) || raw.length === 0) continue
+      const pending = raw.filter((o) => o.proxyCheck)
+      if (pending.length === 0) continue
+      const aliveNames = new Set((await testHooks.deps.botList())?.map((b) => b.name) ?? [])
+      let changed = false
+      for (const offer of pending) {
+        const c = offer.proxyCheck as ProxyCheck
+        if (aliveNames.has(offer.name)) {
+          // 主人已在 Orca 点了确认：真 bot 出现了，占位自然交接，复核结束。
+          offer.proxyCheck = null
+          changed = true
+          workerApi?.log(`[建卡复核] bot 已确认创建，清复核标记 offer=${offer.name}`)
+          continue
+        }
+        let dead: string | null = null
+        let healthy = false
+        if (blacklist[c.bot]) {
+          // 代发 Bot 在"收单之后、复核之前"被别的复核轮拉黑过：它的队列永不出队，
+          // 这张卡必然发不出去（实测 queued 卡死），不必再等 wait。
+          dead = `代发 Bot 已被拉黑（${blacklist[c.bot].reason}）`
+        } else if (c.rid) {
+          const wait = await testHooks.deps.run<{ status?: string; outcome?: string }>(['agent', 'wait', c.rid, '--timeout', '1'], 6_000)
+          if (wait.ok && wait.result.status === 'done') {
+            if (wait.result.outcome === 'failure') dead = '整轮失败（会话模型可能已失效）'
+            else healthy = true
+          }
+        }
+        if (!dead && !healthy) {
+          const read = await testHooks.deps.run<{ entries?: { kind?: string; text?: string }[] }>(['agent', 'read', c.sid, '--limit', '6'], 10_000)
+          if (read.ok) {
+            const entries = read.result.entries ?? []
+            let mi = -1
+            for (let i = entries.length - 1; i >= 0; i--) if ((entries[i].text ?? '').includes(c.marker)) { mi = i; break }
+            if (mi >= 0) {
+              const after = entries.slice(mi + 1)
+              const err = after.find((e) => e.kind === 'error')
+              if (err) dead = (err.text ?? '会话执行失败').slice(0, 140)
+              else if (after.some((e) => e.kind === 'tool')) healthy = true // 工具在跑：卡片确实在被执行
+            }
+          }
+        }
+        if (healthy) {
+          offer.proxyCheck = null
+          lastGoodProxy = { name: c.bot, at: Date.now() }
+          changed = true
+          workerApi?.log(`[建卡复核] 代发会话确认健康 bot=${c.bot} offer=${offer.name}`)
+        } else if (dead) {
+          await addBlacklist(orca, blacklist, c.bot, dead)
+          if (lastGoodProxy?.name === c.bot) lastGoodProxy = null
+          raw.splice(raw.indexOf(offer), 1)
+          changed = true
+          const layoutKey = boardId === MAIN_BOARD_ID ? K_LAYOUT : `${boardId}:${K_LAYOUT}`
+          const bindingsKey = boardId === MAIN_BOARD_ID ? K_BINDINGS : `${boardId}:${K_BINDINGS}`
+          if (cur) {
+            delete cur.layout[`offer:${offer.key}`]
+            if (cur.bindings) delete cur.bindings[`offer:${offer.key}`]
+            delete cur.templates[`offer:${offer.key}`]
+            await orca.storage.set(layoutKey, jsonSafe(cur.layout))
+            await hooks!.persistBindings()
+            await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(cur.templates))
+          } else {
+            const layout = (await orca.storage.get(layoutKey)) as Record<string, { x: number; y: number }> | undefined
+            if (layout && `offer:${offer.key}` in layout) {
+              delete layout[`offer:${offer.key}`]
+              await orca.storage.set(layoutKey, jsonSafe(layout))
+            }
+            const bindings = (await orca.storage.get(bindingsKey)) as Record<string, string> | undefined
+            if (bindings && `offer:${offer.key}` in bindings) {
+              delete bindings[`offer:${offer.key}`]
+              await orca.storage.set(bindingsKey, jsonSafe(bindings))
+            }
+            const nt = (await orca.storage.get(K_NODE_TEMPLATES)) as Record<string, string> | undefined
+            if (nt && `offer:${offer.key}` in nt) {
+              delete nt[`offer:${offer.key}`]
+              await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(nt))
+            }
+          }
+          orca.panels.post('canvas.error', { action: '建卡代发', reason: `「${offer.name}」的代发 Bot「${c.bot}」会话执行失败：${dead}；占位已移除，该 Bot 拉黑 6 小时` })
+          workerApi?.log(`[建卡复核] 慢死实锤，拉黑+撤占位 bot=${c.bot} offer=${offer.name}: ${dead}`)
+        } else if (Date.now() - c.at > 30 * 60_000) {
+          offer.proxyCheck = null // 久无定论：停止跟踪，占位留在画布由人处理
+          changed = true
+        }
+      }
+      if (changed) {
+        await orca.storage.set(offersKeyRaw, jsonSafe(raw))
+        touched = true
+      }
+    }
+    if (touched) hooks?.onTouched()
+  } finally {
+    rechecking = false
+  }
+}
 const K_AUDIT = 'audit'
 const K_FLOWS = 'flows'
 const K_VIEWS = 'views'
@@ -88,127 +342,11 @@ export type Deps = {
 
 // Tests swap these; Orca always uses the real ones. `resetProxyCache` keeps the module-level
 // healthy-proxy cache from leaking between tests.
-export const testHooks: { deps: Deps; resetProxyCache: () => void } = { deps: realDeps(), resetProxyCache: () => { lastGoodProxy = null } }
-
-/** 借一只现有 Bot 的会话代发 `orca bot create --offer`：宿主只认 Bot 会话发的创建卡片，
- *  插件 worker 被身份门拒绝（"Run this from a bot's chat."）。会话行为全部拿真会话实测：
- *  ① 模型已失效的会话收消息后 `agent wait` 秒回 done/failure，转写里 marker 之后 ~1-2 秒
- *  落 error（实测 "Claude couldn't use claude-opus-5-6."）；② 健康会话 wait 回
- *  timed_out/submitted、转写里 bot 正常接单。核验=wait 定性 + 轮询转写等 marker 后第一个
- *  回应条目；判坏 → 拉黑该 Bot 6 小时（全局键）换下一只；判好 → 记住这只 Bot，
- *  10 分钟内的后续代发免探活。全程 orca.log 进宿主日志（orca plugin logs 可查）。 */
-async function proxyOfferViaBot(
-  orca: OrcaWorkerApi,
-  botName: string,
-  botPurpose: string,
-  agent?: string,
-  template?: string
-): Promise<{ ok: true; bot: string } | { ok: false; reason: string }> {
-  // 测试 mock 的假 orca 对象可能没有 log；真 workerApi 一定有——尽力而为。
-  const log = (m: string) => {
-    try {
-      orca.log(`[建卡代发] ${m}`)
-    } catch {
-      /* ignore */
-    }
-  }
-  const bots = await testHooks.deps.botList()
-  if (!bots || bots.length === 0) return { ok: false, reason: '本机还没有任何 Bot：创建卡片需借现有 Bot 的会话代发起。请先在 Orca 里建一只 Bot' }
-  // 拉黑表（坏会话是 Orca 侧事实，与画布无关，存全局键）：bot 名 → { reason, until }。
-  const blRaw = (await orca.storage.get(K_PROXY_FAIL)) as Record<string, { reason?: string; until?: number }> | undefined
-  const blacklist: Record<string, { reason: string; until: number }> = {}
-  const now = Date.now()
-  for (const [name, v] of Object.entries(blRaw ?? {})) if (typeof v?.until === 'number' && v.until > now) blacklist[name] = { reason: String(v.reason ?? ''), until: v.until }
-  const quote = (s: string) => `"${s.replace(/["\\`$]/g, '')}"`
-  const cmd = ['orca bot create --offer --name', quote(botName), '--purpose', quote(botPurpose)]
-  if (template) cmd.push('--template', template)
-  else if (agent) cmd.push('--agent', agent)
-  const marker = `【无限画布建卡请求 ${Date.now().toString(36)}】`
-  const text = `${marker} 请在本会话中原样执行下面这条命令（不要改动任何参数），它会向主人发出新 Bot「${botName}」的创建卡片；执行完只回复一行说明卡片是否已发出。\n${cmd.join(' ')}`
-  const findHome = async (name: string): Promise<string | null> => {
-    const chats = await testHooks.deps.run<{ chats?: { id?: string; title?: string }[] }>(['bot', 'chats', '--bot', name], 10_000)
-    if (!chats.ok) return null
-    const home = (chats.result.chats ?? []).find((c) => c.title === 'Home') ?? (chats.result.chats ?? [])[0]
-    return home?.id ?? null
-  }
-  let lastReason = ''
-  // 先试 ~10 分钟内刚验证成功的 Bot：它几分钟前才真的跑过建卡命令，send 成功即收单，
-  // 不再付探活成本（流程整组放下时只有第一个成员需要核验）。
-  if (lastGoodProxy && Date.now() - lastGoodProxy.at < 10 * 60_000 && !blacklist[lastGoodProxy.name]) {
-    const cached = bots.find((b) => b.name === lastGoodProxy!.name && !b.paused)
-    if (cached) {
-      const sid = await findHome(cached.name)
-      if (sid) {
-        const quick = await testHooks.deps.run(['agent', 'send', sid, text], 15_000)
-        if (quick.ok) {
-          lastGoodProxy = { name: cached.name, at: Date.now() }
-          log(`代发收单成功（缓存 Bot）bot=${cached.name} sid=${sid}`)
-          return { ok: true, bot: cached.name }
-        }
-      }
-      lastGoodProxy = null
-    } else lastGoodProxy = null
-  }
-  for (const b of bots) {
-    if (b.paused) continue
-    if (blacklist[b.name]) {
-      lastReason = `「${b.name}」近期代发失败（${blacklist[b.name].reason}），暂跳过`
-      continue
-    }
-    const sid = await findHome(b.name)
-    if (!sid) {
-      lastReason = `「${b.name}」没有可用会话`
-      continue
-    }
-    const send = await testHooks.deps.run<{ receipt?: { requestId?: string } }>(['agent', 'send', sid, text], 15_000)
-    if (!send.ok) {
-      lastReason = `投给「${b.name}」失败：${send.message || send.code}`
-      log(`send 失败 bot=${b.name} sid=${sid}: ${send.message || send.code}`)
-      continue
-    }
-    // 核验分两步（都是真会话实测出来的行为）：① `agent wait`——坏会话（模型失效）
-    // 秒回 done/failure，健康会话排队时回 timed_out/submitted；② 排队/超时的再轮询
-    // 转写等 marker 之后的**第一个回应条目**：marker 先落账、坏会话的 error 晚 1~2 秒
-    // 才落（实测竞态——看到 after 为空就判健康就是上次"假成功"的原因）。error=拉黑换
-    // 下一只；tool/message=已开跑；~4.5 秒无回应=排在长任务后面，也算收单。
-    let dead: string | null = null
-    let replied = false
-    const rid = send.result?.receipt?.requestId
-    if (rid) {
-      const wait = await testHooks.deps.run<{ status?: string; outcome?: string }>(['agent', 'wait', rid, '--timeout', '5'], 9_000)
-      if (wait.ok && wait.result.status === 'done') {
-        if (wait.result.outcome === 'failure') dead = '整轮失败（会话模型可能已失效）'
-        else replied = true
-      }
-    }
-    for (let round = 0; round < 3 && !dead && !replied; round++) {
-      const nap = Promise.withResolvers<void>()
-      setTimeout(nap.resolve, 1500)
-      await nap.promise
-      const read = await testHooks.deps.run<{ entries?: { kind?: string; text?: string }[] }>(['agent', 'read', sid, '--limit', '5'], 10_000)
-      if (!read.ok) break
-      const entries = read.result.entries ?? []
-      let mi = -1
-      for (let i = entries.length - 1; i >= 0; i--) if ((entries[i].text ?? '').includes(marker)) { mi = i; break }
-      if (mi < 0) continue
-      const after = entries.slice(mi + 1).filter((e) => !(e.text ?? '').includes(marker))
-      if (after.length === 0) continue
-      if (after[0].kind === 'error') dead = (after[0].text ?? '会话执行失败').slice(0, 140)
-      else replied = true
-    }
-    if (dead) {
-      blacklist[b.name] = { reason: dead, until: Date.now() + 6 * 3600_000 }
-      await orca.storage.set(K_PROXY_FAIL, jsonSafe(blacklist))
-      if (lastGoodProxy?.name === b.name) lastGoodProxy = null
-      lastReason = `「${b.name}」的会话执行失败：${dead}`
-      log(`转写核验失败，拉黑 6h bot=${b.name} sid=${sid}: ${dead}`)
-      continue
-    }
-    lastGoodProxy = { name: b.name, at: Date.now() }
-    log(`代发收单成功 bot=${b.name} sid=${sid}${replied ? '（已开跑）' : '（排队中）'}`)
-    return { ok: true, bot: b.name }
-  }
-  return { ok: false, reason: `没有可用的 Bot 会话来代发创建卡片${lastReason ? `（${lastReason}）` : ''}` }
+export const testHooks: { deps: Deps; resetProxyCache: () => void; recheckProxyPending: (onTouched: () => void) => Promise<void> } = {
+  deps: realDeps(),
+  resetProxyCache: () => { lastGoodProxy = null },
+  recheckProxyPending: (onTouched) =>
+    proxyRecheckPass(recheckHooks ? { ...recheckHooks, onTouched } : { board: () => null, persistBindings: async () => undefined, onTouched }),
 }
 
 /** Orca sidebars this plugin hid for canvas fullscreen and has not restored yet. Module-level
@@ -528,7 +666,8 @@ async function syncBotAvatars(): Promise<void> {
 export default function activate(orca: OrcaWorkerApi): void {
   let lastSnapshot: Snapshot | null = null
   let lastAttention = new Set<string>()
-  let inFlight: Promise<CanvasStatePayload> | null = null
+  let inFlight: { promise: Promise<CanvasStatePayload> } | null = null
+  let inFlightBoard: string | null = null
   let dirtyTimer: number | undefined
   let refreshCount = 0
   /** Set once the sidebar panel auto-opened the full-page board this worker session. */
@@ -728,7 +867,8 @@ function k(base: string): string {
         hostConnected: true,
         agent: offer.agent ?? null,
         state: 'idle',
-        summary: '等待在 Orca 卡片中确认创建',
+        // 复核中/已确认：summary 区分开，死会话的占位活不过一轮复核（被撤）。
+        summary: offer.proxyCheck ? '创建卡片已代发，正在核验代发会话是否真的接单' : '等待在 Orca 卡片中确认创建',
         todoCount: 0,
         bot: offer.name,
         botHome: true,
@@ -841,6 +981,17 @@ function k(base: string): string {
         if (bound[botId] == null && bound[`offer:${offer.key}`] != null && aliveNames.has(offer.name)) {
           bound[botId] = bound[`offer:${offer.key}`]
           rebound = true
+          // 占位期间画的连线跟着改挂到真 bot 节点上（否则确认后连线凭空消失）。
+          const offerId = `offer:${offer.key}`
+          let edgeMoved = false
+          for (const e of store.edges) {
+            if (e.from === offerId) { e.from = botId; edgeMoved = true }
+            if (e.to === offerId) { e.to = botId; edgeMoved = true }
+          }
+          if (edgeMoved) {
+            store.edges = store.edges.filter((e, i, a) => a.findIndex((x) => x.id === e.id) === i && e.from !== e.to)
+            await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
+          }
           // 模板归属也要跟过去：否则确认后真 bot 节点在模板板上又被过滤掉。
           const tpl = store.nodeTemplates[`offer:${offer.key}`]
           if (tpl && store.nodeTemplates[botId] == null) {
@@ -871,14 +1022,20 @@ function k(base: string): string {
   }
 
   async function refresh(push: boolean): Promise<CanvasStatePayload> {
-    if (inFlight) return inFlight
-    inFlight = build()
+    // 在跑的构建属于哪块板？切板时绝不能把另一块板的快照当作答案返回（实测：切到
+    // 模板板的首个请求拿到主画布的构建结果，节点"凭空消失"）。
+    if (inFlight && inFlightBoard === store.boardId) return inFlight.promise
+    const promise = build()
+    const board = store.boardId
+    inFlight = { promise }
+    inFlightBoard = board
     try {
-      const payload = await inFlight
-      if (push) orca.panels.post('canvas.changed', payload)
+      const payload = await promise
+      if (push && board === store.boardId) orca.panels.post('canvas.changed', payload)
       return payload
     } finally {
-      inFlight = null
+      if (inFlight?.promise === promise) inFlight = null
+      if (inFlightBoard === board) inFlightBoard = null
     }
   }
 
@@ -993,7 +1150,7 @@ function k(base: string): string {
     if (createsCycle(lastSnapshot?.edges ?? [], from, to)) {
       return { ok: false, reason: '这条连线会形成循环依赖：下游产物无法回流给上游。如确需互相唤醒，请改为两条各自说明用途的连线，或合并为一个流程分组' }
     }
-    store.edges.push({ id: `manual:${from}->${to}`, from, to, kind: 'manual', label, builtin: false })
+    store.edges.push({ id: `manual:${from}->${to}`, from, to, kind: 'manual', label: label?.trim() || undefined, builtin: false })
     await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
     await audit('edge.add', `${from} → ${to}${label ? `（${label}）` : ''}`)
     void refresh(true)
@@ -1091,7 +1248,9 @@ function k(base: string): string {
    *  `worktree rm`, which refuses (without --force) when work is uncommitted. Shared by the
    *  per-node menu and the template's 连带删除 sweep; the panel confirms the name first. */
   async function deleteCanvasNode(nodeId: string): Promise<{ ok: boolean; reason?: string }> {
-    if (!lastSnapshot) await build()
+    // 每次重建快照再找节点：lastSnapshot 可能是上一次刷新时另一块画布的（切板后删
+    // 模板板节点曾报"节点不存在"，实测），陈旧快照绝不能用来裁决删除。
+    await build()
     const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
     if (!node) return { ok: false, reason: '节点不存在，可能已被删除' }
     if (node.source === 'offer') {
@@ -1491,6 +1650,7 @@ function k(base: string): string {
       let sent = r.ok
       let failReason = r.ok ? '' : r.message || r.code
       let viaBot: string | null = null
+      let proxyCheck: ProxyCheck | null = null
       if (!r.ok && /from a bot's chat/i.test(r.message ?? '')) {
         // 宿主只让 Bot 会话发创建卡片（插件 worker 不是）。实测 agent send 可达：
         // 借一只现有 Bot 的会话代发起，卡片出现在它的聊天里，由主人在 Orca 点确认。
@@ -1498,6 +1658,7 @@ function k(base: string): string {
         if (proxy.ok) {
           sent = true
           viaBot = proxy.bot
+          proxyCheck = proxy.check
         } else failReason = proxy.reason
       }
       if (!sent) return { ok: false, reason: `创建卡片未能发出：${failReason}` }
@@ -1512,6 +1673,7 @@ function k(base: string): string {
         template: template ?? null,
         createdAt: Date.now(),
         steps: tplSteps?.map((s) => ({ text: s, done: false })),
+        proxyCheck,
       })
       await orca.storage.set(k(K_OFFERS), jsonSafe(store.offers))
       if (x != null && y != null) {
@@ -1537,9 +1699,11 @@ function k(base: string): string {
     if (hostId) args.push('--host', hostId)
     if (agent) args.push('--agent', agent)
     if (purpose) args.push('--prompt', purpose)
-    const r = await testHooks.deps.run<{ workspaceId?: string }>(args, 90_000)
+    const r = await testHooks.deps.run<{ worktree?: { id?: string }; workspaceId?: string }>(args, 90_000)
     if (!r.ok) return { ok: false, reason: r.message || r.code }
-    const worktreeId = r.result.workspaceId ?? ''
+    // 真机实测：`orca worktree create --json` 回 result.worktree.id ——旧代码读
+    // workspaceId 拿到空串：worktree 建了但 layout/绑定全没记，节点永不上画布。
+    const worktreeId = r.result.worktree?.id ?? r.result.workspaceId ?? ''
     if (worktreeId && x != null && y != null) {
       store.layout[worktreeId] = { x, y }
       await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
@@ -1854,19 +2018,23 @@ function k(base: string): string {
       if (member.agent) args.push('--agent', member.agent)
       const r = await testHooks.deps.run<Record<string, unknown>>(args, 20_000)
       // 和单建 Bot 同一道宿主门：直连被拒时借现有 Bot 会话代发（拉黑/健康缓存跨成员生效）。
+      let memberCheck: ProxyCheck | null = null
       if (!r.ok && /from a bot's chat/i.test(r.message ?? '')) {
         const proxy = await proxyOfferViaBot(orca, member.name, member.purpose ?? flow.purpose, member.agent ?? undefined)
         if (!proxy.ok) continue // one failed member must not abort the whole flow
+        memberCheck = proxy.check
       } else if (!r.ok) continue
-      store.offers.push({ key, name: member.name, purpose: member.purpose ?? flow.purpose, agent: member.agent ?? null, createdAt: Date.now() })
+      // 每个成员发出后立刻落盘：整组代发要几十秒，攒到最后批量写会被并发的
+      // 复核/加载轮覆盖丢成员（实测丢过第一个成员）。
+      store.offers.push({ key, name: member.name, purpose: member.purpose ?? flow.purpose, agent: member.agent ?? null, createdAt: Date.now(), proxyCheck: memberCheck })
       store.layout[`offer:${key}`] = { x: x + (i % 3) * 260, y: y + Math.floor(i / 3) * 170 }
+      await orca.storage.set(k(K_OFFERS), jsonSafe(store.offers))
+      await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
       // 画布放下的流程成员同样自动绑定。
       await bindNode(`offer:${key}`, 'canvas')
       created++
     }
     if (created === 0) return { ok: false, created: 0, reason: '未能发出任何创建卡片，请确认 Orca 正在运行' }
-    await orca.storage.set(k(K_OFFERS), jsonSafe(store.offers))
-    await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
     await audit('flow.drop', `${flow.name} → ${created} 张创建卡片（借现有 Bot 会话代发）`)
     scheduleRefresh()
     return { ok: true, created }
@@ -2041,6 +2209,21 @@ function k(base: string): string {
   void syncBotAvatars().catch(() => undefined)
   // Unref'd so the poll never keeps a test process alive.
   setInterval(() => void syncBotAvatars().catch(() => undefined), 30_000).unref?.()
+  // 代发建卡的"慢死"复核：真机实测坏会话的 error 晚 30 秒+ 才落账，收单时的同步
+  // 核验分辨不了排队与慢死——这里独立 20 秒一轮，用 wait 回执/转写把死会话揪出来。
+  recheckHooks = {
+    board: (boardId) => (boardId === MAIN_BOARD_ID
+      // 主画布永远走内存：worker 刚起时 store.loaded 还是 false（没跑过 build），
+      // 但主画布的存储键就是平铺键——不等加载完成也绝不能对平铺键做读改写，
+      // 否则会覆盖 flow.create/flow.drop 正攒着未落盘的推送。
+      ? { offers: store.offers, layout: store.layout, bindings: store.bindings, templates: store.nodeTemplates }
+      : store.loaded && store.boardId === boardId
+        ? { offers: store.offers, layout: store.layout, bindings: store.bindings, templates: store.nodeTemplates }
+        : null),
+    persistBindings,
+    onTouched: () => void refresh(true),
+  }
+  setInterval(() => void proxyRecheckPass(recheckHooks).catch(() => undefined), 20_000).unref?.()
 
   // First paint: warm the snapshot so the panel's first request answers fast.
   void refresh(false).catch((error) => orca.log(`first refresh failed: ${errorMessage(error)}`))
@@ -2048,6 +2231,7 @@ function k(base: string): string {
 
 /** Orca awaits this (≤2s) before unloading the worker: never leave its sidebars hidden. */
 export async function deactivate(): Promise<void> {
+  recheckHooks = null
   const orca = workerApi
   const restore = [...hiddenChrome].reverse()
   hiddenChrome = []

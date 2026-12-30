@@ -162,6 +162,10 @@ test('bot create gated by host → the card goes out through an existing bot cha
   assert.ok(created.pendingCard, '画布上挂等待确认的占位节点')
   const send = calls.find((a) => a[0] === 'agent' && a[1] === 'send')
   assert.ok(String(send?.[3] ?? '').includes('orca bot create --offer'), '代发内容含完整建卡命令')
+  // wait 确认 done/success 的收单：占位正常显示"等待确认"（不带复核标记）。
+  const st = await state(worker)
+  const offerNode = st.snapshot.nodes.find((n) => n.id === `offer:${created.key}`)
+  assert.equal(offerNode?.summary, '等待在 Orca 卡片中确认创建')
   // 代理也失败时给出理由而不是假装成功。
   main.testHooks.deps.run = async <T>(args: string[]): Promise<CliResult<T>> => {
     if (args[0] === 'bot' && args[1] === 'create') return { ok: false, code: 'invalid_argument', message: "Run this from a bot's chat." }
@@ -665,6 +669,45 @@ test('the full-page entry says so when no workspace is open, and survives a refu
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// 慢死回归（线上故障复现）：代发时 wait 回 timed_out（同步窗口分辨不了排队与慢死），
+// 复核轮 wait 回 done/failure → 占位必须被撤、代发 Bot 拉黑、canvas.error 通知面板。
+test('a proxy card whose session dies late: recheck bans the bot and removes the placeholder', async () => {
+  fixture()
+  main.testHooks.deps.botList = async () => [{ id: 'b1', name: '慢死助手', agent: 'omp' }]
+  const calls: string[][] = []
+  let waitRound = 0
+  main.testHooks.deps.run = async <T>(args: string[]): Promise<CliResult<T>> => {
+    calls.push(args)
+    if (args[0] === 'bot' && args[1] === 'create') return { ok: false, code: 'invalid_argument', message: "Run this from a bot's chat." }
+    if (args[0] === 'bot' && args[1] === 'chats') return { ok: true, result: { chats: [{ id: 'sess-slow', title: 'Home' }] } as T }
+    if (args[0] === 'agent' && args[1] === 'send') return { ok: true, result: { receipt: { requestId: 'req-slow' } } as T }
+    if (args[0] === 'agent' && args[1] === 'wait') {
+      waitRound++
+      // 收单时：还在排队；复核时：整轮失败（真机 30 秒+ 后的实测行为）。
+      return { ok: true, result: (waitRound === 1 ? { status: 'timed_out' } : { status: 'done', outcome: 'failure' }) as T }
+    }
+    if (args[0] === 'agent' && args[1] === 'read') return { ok: true, result: { entries: [] } as T }
+    return { ok: true, result: {} as T }
+  }
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  const created = await worker.request('node.create', { kind: 'bot', name: '慢死卡', purpose: '测试' })
+  assert.equal(created.ok, true, `收单本身要成功（结果未知时挂占位），实际: ${created.reason}`)
+  const st1 = await state(worker)
+  const ph = st1.snapshot.nodes.find((n) => n.id === `offer:${created.key}`)
+  assert.ok(String(ph?.summary).includes('正在核验'), '收单待复核的占位要说"正在核验"')
+  // 复核轮：慢死实锤 → 撤占位 + 拉黑（下一次代发不再碰这只 Bot）。
+  await main.testHooks.recheckProxyPending(() => undefined)
+  const st2 = await state(worker)
+  assert.ok(!st2.snapshot.nodes.some((n) => n.id === `offer:${created.key}`), '复核判坏必须撤掉占位节点')
+  const errPost = worker.posts.find((p) => p.event === 'canvas.error') as { payload?: { reason?: string } } | undefined
+  assert.ok(String(errPost?.payload?.reason).includes('慢死助手'), '面板必须收到代发失败的 toast 事件')
+  const again = await worker.request('node.create', { kind: 'bot', name: '下一张', purpose: '测试拉黑' })
+  assert.equal(again.ok, false, '拉黑后没有其他可用 Bot，必须报错而不是再投慢死会话')
+  assert.ok(!calls.slice(calls.length - 1).some((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'sess-slow'), '拉黑的会话不得再被投消息')
+  await worker.deactivate()
 })
 
 // 竞态回归（线上故障复现）：坏会话的 wait 回 done/failure，绝不能再被"转写里没有

@@ -119,6 +119,10 @@ export type CanvasTemplate = {
   flowEdges?: { from: number; to: number }[] // indices into members
 }
 
+/** 代发建卡收单后的"待复核"凭据：慢死会话的 error 晚 30 秒+ 才落账（真机实测），
+ *  同步窗口分辨不了"排队"与"慢死"——收单时记下它，后台定期用 wait 回执复查定性。 */
+export type ProxyCheck = { bot: string; sid: string; rid: string | null; marker: string; at: number }
+
 export type OfferRow = {
   key: string
   name: string
@@ -128,6 +132,8 @@ export type OfferRow = {
   steps?: StepItem[]
   createdAt: number
   accepted?: boolean
+  /** 借 Bot 会话代发且尚未复核出结果时挂在这里；复核判坏=撤占位，判好=清空。 */
+  proxyCheck?: ProxyCheck | null
 }
 
 export type AuditEntry = { at: number; action: string; detail: string }
