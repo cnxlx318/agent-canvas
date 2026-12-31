@@ -328,7 +328,7 @@ async function placeTemplateCenter(template) {
   const at = { x: (rect.width / 2 - cam.x) / cam.scale - 104, y: (rect.height / 2 - cam.y) / cam.scale - 48 }
   if (template.members) {
     const answer = await ask('flow.drop', { id: template.id, x: at.x, y: at.y })
-    if (answer?.ok) toast(`${view.t('created')}：${answer.created}`)
+    if (answer?.ok) toast(answer.chatOpened && answer.chatBot ? `${view.t('created')}：${answer.created} — ${view.t('createdChatOpened', answer.chatBot)}` : `${view.t('created')}：${answer.created}`)
     else if (answer?.reason) toast(String(answer.reason), true)
     return
   }
@@ -407,7 +407,7 @@ export function renderGroups() {
       const rect = document.getElementById('view').getBoundingClientRect()
       const w = { x: (-cam.x + rect.width / 2) / cam.scale, y: (-cam.y + rect.height / 2) / cam.scale }
       const answer = await ask('flow.drop', { id: group.id, x: w.x - 260, y: w.y - 120 })
-      if (answer?.ok) toast(`${view.t('created')}：${answer.created}`)
+      if (answer?.ok) toast(answer.chatOpened && answer.chatBot ? `${view.t('created')}：${answer.created} — ${view.t('createdChatOpened', answer.chatBot)}` : `${view.t('created')}：${answer.created}`)
       else if (answer?.reason) toast(String(answer.reason), true)
     })
     const del = document.createElement('button')
@@ -1943,11 +1943,13 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
     if (answer?.ok) {
       close()
       toast(
-        answer.viaBot
-          ? view.t('createdViaBot', answer.viaBot)
-          : answer.pendingCard
-            ? `${view.t('created')} — ${view.t('createdHint')}`
-            : view.t('wtCreated')
+        answer.chatOpened
+          ? view.t('createdChatOpened', answer.chatBot ?? answer.viaBot ?? '')
+          : answer.viaBot
+            ? view.t('createdViaBot', answer.viaBot)
+            : answer.pendingCard
+              ? `${view.t('created')} — ${view.t('createdHint')}`
+              : view.t('wtCreated')
       )
       // 拖线落空白→就地新建：刷新让新节点先出现在画布上，再从源节点接一条线过去。
       // 占位卡节点 id = offer:<key>，Git 任务节点 id = worktreeId（worker.node.create 返回）。

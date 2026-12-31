@@ -539,7 +539,7 @@ stage.addEventListener('drop', async (e) => {
   const at = { x: (e.clientX - rect.left - cam.x) / cam.scale - 104, y: (e.clientY - rect.top - cam.y) / cam.scale - 48 }
   if (template.members) {
     const answer = await ask('flow.drop', { id: template.id, x: at.x, y: at.y })
-    if (answer?.ok) toast(`${view.t('created')}：${answer.created}`)
+    if (answer?.ok) toast(answer.chatOpened && answer.chatBot ? `${view.t('created')}：${answer.created} — ${view.t('createdChatOpened', answer.chatBot)}` : `${view.t('created')}：${answer.created}`)
     else if (answer?.reason) toast(String(answer.reason), true)
     return
   }

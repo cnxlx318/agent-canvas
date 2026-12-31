@@ -94,8 +94,9 @@ declare module 'orca' {
         x?: number
         y?: number
       }
-      /** viaBot：卡片经哪只现有 Bot 的会话代发（宿主只认 Bot 会话发的创建卡片）。 */
-      output: { ok: boolean; reason?: string; worktreeId?: string; pendingCard?: boolean; key?: string; viaBot?: string | null }
+      /** viaBot：卡片经哪只现有 Bot 的会话代发（宿主只认 Bot 会话发的创建卡片）。
+       *  chatOpened/chatBot：建卡瞬间已自动打开该 Bot 的确认会话（只剩亲手点 Create bot）。 */
+      output: { ok: boolean; reason?: string; worktreeId?: string; pendingCard?: boolean; key?: string; viaBot?: string | null; chatOpened?: boolean; chatBot?: string | null }
     }
     /** 绑定目录：Orca 侧的 Bot 与会话（按 workspace 归并），每条带 bound（已绑定=在画布上）。
      *  绑定模型：画布创建的自动绑定；Orca 侧创建的默认不上画布，须 node.bind 接入。 */
@@ -167,7 +168,7 @@ declare module 'orca' {
       output: { ok: boolean; id?: string; reason?: string }
     }
     /** Drop a flow template: one create card per member, laid out around the drop point. */
-    'flow.drop': { input: { id: string; x: number; y: number }; output: { ok: boolean; created: number; reason?: string } }
+    'flow.drop': { input: { id: string; x: number; y: number }; output: { ok: boolean; created: number; reason?: string; chatOpened?: boolean; chatBot?: string | null } }
   }
 
   interface PluginPanelEvents {

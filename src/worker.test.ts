@@ -160,6 +160,10 @@ test('bot create gated by host → the card goes out through an existing bot cha
   assert.equal(created.ok, true, `代发起必须成功，实际: ${created.reason}`)
   assert.equal(created.viaBot, '审查员', '卡片记明经哪只 Bot 代发')
   assert.ok(created.pendingCard, '画布上挂等待确认的占位节点')
+  // 秒开：建卡成功的同时确认会话被自动打开（用户只剩在卡片上点 Create bot）。
+  assert.equal(created.chatOpened, true, '建卡瞬间自动打开发卡片的 Bot 会话')
+  assert.equal(created.chatBot, '审查员')
+  assert.ok(calls.some((a) => a[0] === 'bot' && a[1] === 'chats' && a[2] === 'open' && a[4] === '--bot' && a[5] === '审查员'), 'open 的是代发 Bot 的会话')
   const send = calls.find((a) => a[0] === 'agent' && a[1] === 'send')
   assert.ok(String(send?.[3] ?? '').includes('orca bot create --offer'), '代发内容含完整建卡命令')
   // wait 确认 done/success 的收单：占位正常显示"等待确认"（不带复核标记）。

@@ -30,8 +30,9 @@ const K_PROXY_FAIL = 'proxyFailures'
 let lastGoodProxy: { name: string; at: number } | null = null
 /** 同步核验（wait+转写窗口）的定性结果。慢死是同步窗口分辨不了的（实测 error 晚
  *  30 秒+ 才落账、且 error 前先落一条 401 文本的 message——"已开跑"也是假信号）：
- *  这类一律回 check（待复核占位），由后台 proxyRecheckPass 用 wait 回执定性。 */
-type ProxyVerdict = { ok: true; bot: string; check: ProxyCheck | null } | { ok: false; reason: string }
+ *  这类一律回 check（待复核占位），由后台 proxyRecheckPass 用 wait 回执定性。
+ *  sid=代发落点的会话（建卡瞬间秒开用）；check=复核凭据（健康收单时为 null）。 */
+type ProxyVerdict = { ok: true; bot: string; sid: string; check: ProxyCheck | null } | { ok: false; reason: string }
 
 /** 拉黑表（坏会话是 Orca 侧事实，与画布无关，存全局键）：bot 名 → { reason, until }。 */
 async function loadBlacklist(orca: OrcaWorkerApi): Promise<Record<string, { reason: string; until: number }>> {
@@ -113,7 +114,7 @@ async function proxyOfferViaBot(
         else {
           lastGoodProxy = { name: b.name, at: Date.now() }
           log(`代发收单成功 bot=${b.name} sid=${sid}（wait 确认）`)
-          return { ok: true, bot: b.name, check: null }
+          return { ok: true, bot: b.name, sid, check: null }
         }
       }
     }
@@ -146,7 +147,7 @@ async function proxyOfferViaBot(
       continue
     }
     log(`代发收单待复核 bot=${b.name} sid=${sid}${rid ? ` rid=${rid}` : ''}`)
-    return { ok: true, bot: b.name, check: { bot: b.name, sid, rid, marker, at: Date.now() } }
+    return { ok: true, bot: b.name, sid, check: { bot: b.name, sid, rid, marker, at: Date.now() } }
   }
   return { ok: false, reason: `没有可用的 Bot 会话来代发创建卡片${lastReason ? `（${lastReason}）` : ''}` }
 }
@@ -1140,6 +1141,38 @@ function k(base: string): string {
     return { ok: true, path: file, created }
   }
 
+  /** 凭建卡 marker 在各 Bot 首页会话里找回代发落点（proxyCheck 凭据被复核清掉时的兜底；
+   *  建卡瞬间的"秒开"也用它）。新卡 marker 直接带 key；旧卡 marker 是独立时间戳，退一步按名字匹配。 */
+  async function findProxyChat(key: string, offerName: string): Promise<{ bot: string; sid: string } | null> {
+    const bots = (await testHooks.deps.botList()) ?? []
+    for (const b of bots) {
+      if (b.paused) continue
+      const chats = await testHooks.deps.run<{ chats?: { id?: string; lastAsked?: string }[] }>(['bot', 'chats', '--bot', b.name], 10_000)
+      if (!chats.ok) continue
+      const hit = (chats.result.chats ?? []).find(
+        (c) => String(c.lastAsked ?? '').includes(`无限画布建卡请求 ${key}`) || (String(c.lastAsked ?? '').includes('无限画布建卡请求') && String(c.lastAsked ?? '').includes(`「${offerName}」`))
+      )
+      if (hit?.id) return { bot: b.name, sid: hit.id }
+    }
+    return null
+  }
+
+  /** 建卡瞬间秒开：卡片必须由主人亲手点确认（宿主闸），那就把"找卡片"的成本降到 0——
+   *  凭代发落点 bot/sid 直接跳进放卡片的 Bot 会话。sid 缺失时退到按 marker 找回；都找不到
+   *  不算失败（卡片已发出是事实），toast 会引导用户点占位卡再试。 */
+  async function openProxyChatNow(bot: string | null, sid: string | null, key: string, offerName: string): Promise<{ opened: boolean; bot?: string }> {
+    if (bot && sid) {
+      const r = await testHooks.deps.run(['bot', 'chats', 'open', sid, '--bot', bot, '--focus'], 15_000)
+      if (r.ok) return { opened: true, bot }
+    }
+    const hit = await findProxyChat(key, offerName)
+    if (hit) {
+      const r = await testHooks.deps.run(['bot', 'chats', 'open', hit.sid, '--bot', hit.bot, '--focus'], 15_000)
+      if (r.ok) return { opened: true, bot: hit.bot }
+    }
+    return { opened: false }
+  }
+
   // 占位卡「去确认」：打开代发创建卡片的 Bot 会话。卡片只能由主人在 Orca 的 Bot 聊天里
   // 点 Create bot 生效（宿主权限：bot create 只能在 Bot 会话发、且必须主人确认）；
   // 代发凭据在 proxyCheck，凭据被复核清掉时按建卡 marker 在各 Bot 首页会话里找回。
@@ -1155,19 +1188,10 @@ function k(base: string): string {
       if (r.ok) return { ok: true, bot: offer.proxyCheck.bot }
       return { ok: false, reason: `打开「${offer.proxyCheck.bot}」的会话失败：${r.message || r.code}` }
     }
-    const bots = (await testHooks.deps.botList()) ?? []
-    for (const b of bots) {
-      if (b.paused) continue
-      const chats = await testHooks.deps.run<{ chats?: { id?: string; title?: string; lastAsked?: string }[] }>(['bot', 'chats', '--bot', b.name], 10_000)
-      if (!chats.ok) continue
-      // 新卡的 marker 直接带 key；旧卡 marker 是独立时间戳，退一步按 Bot 名匹配。
-      const hit = (chats.result.chats ?? []).find(
-        (c) => String(c.lastAsked ?? '').includes(`无限画布建卡请求 ${key}`) || (String(c.lastAsked ?? '').includes('无限画布建卡请求') && String(c.lastAsked ?? '').includes(`「${offer.name}」`))
-      )
-      if (hit?.id) {
-        const r = await testHooks.deps.run(['bot', 'chats', 'open', hit.id, '--bot', b.name, '--focus'], 15_000)
-        if (r.ok) return { ok: true, bot: b.name }
-      }
+    const hit = await findProxyChat(key, offer.name)
+    if (hit) {
+      const r = await testHooks.deps.run(['bot', 'chats', 'open', hit.sid, '--bot', hit.bot, '--focus'], 15_000)
+      if (r.ok) return { ok: true, bot: hit.bot }
     }
     return { ok: false, reason: '没找到代发创建卡片的 Bot 会话：去各 Bot 的 Home 聊天里找「建卡请求」' }
   })
@@ -1725,6 +1749,7 @@ function k(base: string): string {
       let failReason = r.ok ? '' : r.message || r.code
       let viaBot: string | null = null
       let proxyCheck: ProxyCheck | null = null
+      let proxySid: string | null = null
       if (!r.ok && /from a bot's chat/i.test(r.message ?? '')) {
         // 宿主只让 Bot 会话发创建卡片（插件 worker 不是）。实测 agent send 可达：
         // 借一只现有 Bot 的会话代发起，卡片出现在它的聊天里，由主人在 Orca 点确认。
@@ -1733,6 +1758,7 @@ function k(base: string): string {
           sent = true
           viaBot = proxy.bot
           proxyCheck = proxy.check
+          proxySid = proxy.sid
         } else failReason = proxy.reason
       }
       if (!sent) return { ok: false, reason: `创建卡片未能发出：${failReason}` }
@@ -1764,9 +1790,12 @@ function k(base: string): string {
       }
       // 画布创建的节点自动绑定（确认后占位换成真 bot 时绑定关系跟着迁移）。
       await bindNode(`offer:${key}`, 'canvas')
-      await audit('bot.create-offer', `${botName}（${viaBot ? `经 ${viaBot} 代发起，` : ''}等待确认）`)
+      // 秒开：卡片必须由主人亲手确认（宿主闸），那就建完立刻跳进放卡片的会话——
+      // 用户只剩在卡片上点 Create bot 这一次点击。跳转失败不影响建卡本身成功。
+      const chat = viaBot ? await openProxyChatNow(viaBot, proxySid, key, botName) : { opened: false }
+      await audit('bot.create-offer', `${botName}（${viaBot ? `经 ${viaBot} 代发起${chat.opened ? '，已打开确认会话' : ''}，` : ''}等待确认）`)
       scheduleRefresh()
-      return { ok: true, pendingCard: true, key, viaBot }
+      return { ok: true, pendingCard: true, key, viaBot, chatOpened: chat.opened, chatBot: chat.bot ?? null }
     }
     if (!projectId) return { ok: false, reason: '请选择项目（Git worktree 需要一个项目）' }
     const args = ['worktree', 'create', '--name', name, '--project', projectId]
@@ -2093,6 +2122,11 @@ function k(base: string): string {
     const flow = store.flows.find((f) => f.id === id) ?? store.groups.map(groupAsFlow).find((f) => f.id === id)
     if (!flow?.members || flow.members.length === 0) return { ok: false, created: 0, reason: '该流程没有可创建的节点' }
     let created = 0
+    // 记住最后发出的一张卡：整组建完秒开它所在会话（多张卡可能散在不同 Bot，只开最后一只）。
+    let lastCardBot: string | null = null
+    let lastCardSid: string | null = null
+    let lastCardKey = ''
+    let lastCardName = ''
     for (let i = 0; i < flow.members.length; i++) {
       const member = flow.members[i]
       const key = `of_${Date.now().toString(36)}_${i}`
@@ -2105,6 +2139,10 @@ function k(base: string): string {
         const proxy = await proxyOfferViaBot(orca, member.name, member.purpose ?? flow.purpose, member.agent ?? undefined, undefined, key)
         if (!proxy.ok) continue // one failed member must not abort the whole flow
         memberCheck = proxy.check
+        lastCardBot = proxy.bot
+        lastCardSid = proxy.sid
+        lastCardKey = key
+        lastCardName = member.name
       } else if (!r.ok) continue
       // 每个成员发出后立刻落盘：整组代发要几十秒，攒到最后批量写会被并发的
       // 复核/加载轮覆盖丢成员（实测丢过第一个成员）。
@@ -2117,9 +2155,11 @@ function k(base: string): string {
       created++
     }
     if (created === 0) return { ok: false, created: 0, reason: '未能发出任何创建卡片，请确认 Orca 正在运行' }
-    await audit('flow.drop', `${flow.name} → ${created} 张创建卡片（借现有 Bot 会话代发）`)
+    // 整组建完秒开最后一只代发会话（卡片散在不同 Bot 时其余卡仍可从占位卡「去确认」跳）。
+    const chat = lastCardBot ? await openProxyChatNow(lastCardBot, lastCardSid, lastCardKey, lastCardName) : { opened: false }
+    await audit('flow.drop', `${flow.name} → ${created} 张创建卡片（借现有 Bot 会话代发${chat.opened ? '，已打开确认会话' : ''}）`)
     scheduleRefresh()
-    return { ok: true, created }
+    return { ok: true, created, chatOpened: chat.opened, chatBot: chat.bot ?? null }
   })
 
   function groupAsFlow(g: CanvasGroup): CanvasTemplate {
