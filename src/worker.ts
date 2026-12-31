@@ -50,7 +50,8 @@ async function proxyOfferViaBot(
   botName: string,
   botPurpose: string,
   agent?: string,
-  template?: string
+  template?: string,
+  offerKey?: string
 ): Promise<ProxyVerdict> {
   // 测试 mock 的假 orca 对象可能没有 log；真 workerApi 一定有——尽力而为。
   const log = (m: string) => {
@@ -67,7 +68,8 @@ async function proxyOfferViaBot(
   const cmd = ['orca bot create --offer --name', quote(botName), '--purpose', quote(botPurpose)]
   if (template) cmd.push('--template', template)
   else if (agent) cmd.push('--agent', agent)
-  const marker = `【无限画布建卡请求 ${Date.now().toString(36)}】`
+  // marker 带 offer key：占位卡的「去确认」靠它在 Bot 首页会话里找回代发落点。
+  const marker = `【无限画布建卡请求 ${offerKey ?? Date.now().toString(36)}】`
   const text = `${marker} 请在本会话中原样执行下面这条命令（不要改动任何参数），它会向主人发出新 Bot「${botName}」的创建卡片；执行完只回复一行说明卡片是否已发出。\n${cmd.join(' ')}`
   const findHome = async (name: string): Promise<string | null> => {
     const chats = await testHooks.deps.run<{ chats?: { id?: string; title?: string }[] }>(['bot', 'chats', '--bot', name], 10_000)
@@ -1113,6 +1115,20 @@ function k(base: string): string {
       } catch (error) {
         return { ok: false, reason: `无法在工作区创建 ${name}：${errorMessage(error)}` }
       }
+    } else {
+      // 自愈：入口文件里的 boardId 必须与要打开的板一致。模板删旧建新后旧文件仍带着
+      // 已删模板的 id（实测：「模板-测试」文件锁死旧 id，打开读出的全是上代僵尸占位卡）。
+      try {
+        const raw = await readFile(file, 'utf8')
+        if (String(JSON.parse(raw).boardId ?? '') !== boardId) await writeFile(file, boardFileText(boardId), 'utf8')
+      } catch {
+        // 文件被外部改成非 JSON：按新建语义写回，入口坏了不如重建。
+        try {
+          await writeFile(file, boardFileText(boardId), 'utf8')
+        } catch {
+          /* 只读文件：打开照常，面板读文件失败会走自己的兜底 */
+        }
+      }
     }
     store.boards[boardId] = name
     await orca.storage.set(K_BOARDS, jsonSafe(store.boards))
@@ -1123,6 +1139,38 @@ function k(base: string): string {
     }
     return { ok: true, path: file, created }
   }
+
+  // 占位卡「去确认」：打开代发创建卡片的 Bot 会话。卡片只能由主人在 Orca 的 Bot 聊天里
+  // 点 Create bot 生效（宿主权限：bot create 只能在 Bot 会话发、且必须主人确认）；
+  // 代发凭据在 proxyCheck，凭据被复核清掉时按建卡 marker 在各 Bot 首页会话里找回。
+  orca.panels.handle('offer.openCard', async (input) => {
+    const req = input && typeof input === 'object' && 'key' in input ? input : {}
+    const key = 'key' in req ? String(req.key ?? '') : ''
+    const boardId = 'boardId' in req && typeof req.boardId === 'string' && req.boardId ? req.boardId : store.boardId
+    const offers = ((await orca.storage.get(offersKey(boardId))) as OfferRow[] | undefined) ?? []
+    const offer = offers.find((o) => o.key === key)
+    if (!offer) return { ok: false, reason: '占位卡已不存在（可能已确认创建）' }
+    if (offer.proxyCheck?.sid) {
+      const r = await testHooks.deps.run(['bot', 'chats', 'open', offer.proxyCheck.sid, '--bot', offer.proxyCheck.bot, '--focus'], 15_000)
+      if (r.ok) return { ok: true, bot: offer.proxyCheck.bot }
+      return { ok: false, reason: `打开「${offer.proxyCheck.bot}」的会话失败：${r.message || r.code}` }
+    }
+    const bots = (await testHooks.deps.botList()) ?? []
+    for (const b of bots) {
+      if (b.paused) continue
+      const chats = await testHooks.deps.run<{ chats?: { id?: string; title?: string; lastAsked?: string }[] }>(['bot', 'chats', '--bot', b.name], 10_000)
+      if (!chats.ok) continue
+      // 新卡的 marker 直接带 key；旧卡 marker 是独立时间戳，退一步按 Bot 名匹配。
+      const hit = (chats.result.chats ?? []).find(
+        (c) => String(c.lastAsked ?? '').includes(`无限画布建卡请求 ${key}`) || (String(c.lastAsked ?? '').includes('无限画布建卡请求') && String(c.lastAsked ?? '').includes(`「${offer.name}」`))
+      )
+      if (hit?.id) {
+        const r = await testHooks.deps.run(['bot', 'chats', 'open', hit.id, '--bot', b.name, '--focus'], 15_000)
+        if (r.ok) return { ok: true, bot: b.name }
+      }
+    }
+    return { ok: false, reason: '没找到代发创建卡片的 Bot 会话：去各 Bot 的 Home 聊天里找「建卡请求」' }
+  })
 
   /** Switch to another board: a template card opens that template's own tab (its own isolated
    *  canvas); every later canvas.state/... call reads that board's storage. */
@@ -1680,7 +1728,7 @@ function k(base: string): string {
       if (!r.ok && /from a bot's chat/i.test(r.message ?? '')) {
         // 宿主只让 Bot 会话发创建卡片（插件 worker 不是）。实测 agent send 可达：
         // 借一只现有 Bot 的会话代发起，卡片出现在它的聊天里，由主人在 Orca 点确认。
-        const proxy = await proxyOfferViaBot(orca, botName, botPurpose, agent, template)
+        const proxy = await proxyOfferViaBot(orca, botName, botPurpose, agent, template, key)
         if (proxy.ok) {
           sent = true
           viaBot = proxy.bot
@@ -2054,7 +2102,7 @@ function k(base: string): string {
       // 和单建 Bot 同一道宿主门：直连被拒时借现有 Bot 会话代发（拉黑/健康缓存跨成员生效）。
       let memberCheck: ProxyCheck | null = null
       if (!r.ok && /from a bot's chat/i.test(r.message ?? '')) {
-        const proxy = await proxyOfferViaBot(orca, member.name, member.purpose ?? flow.purpose, member.agent ?? undefined)
+        const proxy = await proxyOfferViaBot(orca, member.name, member.purpose ?? flow.purpose, member.agent ?? undefined, undefined, key)
         if (!proxy.ok) continue // one failed member must not abort the whole flow
         memberCheck = proxy.check
       } else if (!r.ok) continue

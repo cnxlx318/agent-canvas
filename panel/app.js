@@ -985,7 +985,18 @@ window.addEventListener('canvas:nodeclick', (event) => {
     }
     return
   }
-  toast(node.source === 'offer' ? view.t('chatPendingCard') : view.t('chatNoWorkspace'), true)
+  if (node.source === 'offer') {
+    // 占位卡=创建卡片还没在 Orca 点确认（宿主权限：卡片只能由主人亲手接受）。
+    // 一键打开代发它的 Bot 会话，省去满列表找卡片。
+    void askChoice({ title: view.t('chatPendingCard'), hint: view.t('pendingCardHint'), options: [view.t('goConfirm'), view.t('gotIt')] }).then(async (i) => {
+      if (i !== 0) return
+      const answer = await ask('offer.openCard', { key: node.id.slice(6) })
+      if (answer?.ok) toast(`${view.t('goConfirm')} ✓ ${view.t('pendingCardClickIn').replace('{bot}', answer.bot ?? '')}`)
+      else if (answer?.reason) toast(String(answer.reason), true)
+    })
+    return
+  }
+  toast(view.t('chatNoWorkspace'), true)
 })
 window.addEventListener('edge:open', (event) => openEdgeDetail(event.detail))
 window.addEventListener('canvas:changed', () => {
