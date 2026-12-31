@@ -937,14 +937,39 @@ $('nodebarOpen').addEventListener('click', () => {
   const nodeId = $('nodebarInput').dataset.node
   if (nodeId) openDrawer(nodeId)
 })
+// FLIP 动画：先量当前矩形 → 切 CSS 状态 → 从旧矩形补间到新矩形。
+// 连点时 cancel 上一次动画并从当前画面位置接着飞，方向反转不跳变。
+let nodebarAnim = null
 $('nodebarFull').addEventListener('click', () => {
   const bar = $('nodebar')
+  const sr = $('stage').getBoundingClientRect()
+  const rel = () => {
+    const r = bar.getBoundingClientRect()
+    // WAAPI 的 length 属性必须带单位：裸数字会被当无效值静默丢弃,动画不生效。
+    return { left: `${r.left - sr.left}px`, top: `${r.top - sr.top}px`, width: `${r.width}px`, height: `${r.height}px`, borderRadius: getComputedStyle(bar).borderRadius }
+  }
+  const from = rel()
+  // 先撤掉上一次补间：否则下面量到的"目标"仍是旧动画的中间值（连点会飞错位置）。
+  nodebarAnim?.cancel()
+  nodebarAnim = null
   const big = bar.classList.toggle('nodebar-big')
   // 立即切换尺寸：进入全屏清掉内联定位（CSS inset 生效），退出时按节点重新定位。
   if (big) bar.style.left = bar.style.top = bar.style.width = ''
   else syncNodeBar()
+  const to = rel()
   $('nodebarFull').textContent = big ? '⤡' : '⛶'
   $('nodebarFull').title = big ? view.t('chatFullscreenExit') : view.t('chatFullscreen')
+  if (ui.reduceMotion) return
+  // 飞行途中 textarea 高度已按新状态就位：裁剪掉溢出，落地再放开。
+  bar.style.overflow = 'hidden'
+  const anim = bar.animate([from, to], { duration: 340, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' })
+  nodebarAnim = anim
+  // 只清理"还是自己"的状态：被连点接管时旧回调不得清掉新动画的裁剪。
+  anim.finished.catch(() => undefined).then(() => {
+    if (nodebarAnim !== anim) return
+    nodebarAnim = null
+    bar.style.overflow = ''
+  })
 })
 $('nodebarAttach').addEventListener('click', () => {
   $('nodebarFile').value = ''
