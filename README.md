@@ -82,6 +82,9 @@ panel/               零构建的原生 ES 模块面板（state/render/ui/app + 
 ### 体验（doc §5）
 
 - 视觉全部取 `--orca-*` 主题变量（暗/亮随宿主，无需自行切换）
+- Bot 节点左上角显示官方吉祥物头像（Orca bot.json 的 `mascot:<KEY>`，与 Orca 自己选的头像
+  实时同步：worker 扫 `~/.orca/bots` 各 bot.json，30 秒内跟上改动；图优先用 Orca 安装目录的
+  原图、打包快照兜底；没选吉祥物的 Bot 显示单色圆点占位）
 - LOD：`scale<0.55` 只见色块与名称；`0.55-0.85` 加状态图标与徽标；`>0.85` 显示概要/链接/快捷按钮
 - 撤销/重做（`Ctrl+Z` / `Ctrl+Y`）覆盖移动、连线、分组、模板落布
 - `prefers-reduced-motion`：关闭全部过渡与流光动画
