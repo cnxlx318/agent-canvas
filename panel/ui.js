@@ -3,7 +3,7 @@
 /* global orca */
 'use strict'
 import { ask, board, cam, live, sel, STATES, toast, ui, view, pushHistory, persistEdits, nodeSize } from './state.js'
-import { draw, flyTo, toggleExpand } from './render.js'
+import { addEdge, draw, flyTo, toggleExpand } from './render.js'
 import { iconUri } from './model-icons.js'
 import { mascotAvatar } from './mascots.js'
 
@@ -1732,7 +1732,7 @@ function nextFreeSpot(p) {
 
 // ---------- create dialog (doc P1-8: same fields as Orca's own create flow) ----------
 /** `kind` preselects the segment (menu 新建 Bot/Git 任务); `prefill` fills name+purpose (复制节点). */
-export async function openCreate(template, at, kind, prefill) {
+export async function openCreate(template, at, kind, prefill, linkFrom) {
   const modal = $('modal')
   const card = $('modalCard')
   modal.hidden = false
@@ -1901,6 +1901,8 @@ export async function openCreate(template, at, kind, prefill) {
         close()
         toast(view.t('botAdopted', label))
         await window.__canvasRefresh?.()
+        // 拖线落空白→接入一个现有 Bot：接入成功后从源节点自动接一条线（用户要求）。
+        if (linkFrom && picked && picked !== linkFrom) await addEdge(linkFrom, picked)
       } else if (adopted?.reason) toast(String(adopted.reason), true)
       return
     }
@@ -1946,11 +1948,33 @@ export async function openCreate(template, at, kind, prefill) {
             ? `${view.t('created')} — ${view.t('createdHint')}`
             : view.t('wtCreated')
       )
+      // 拖线落空白→就地新建：刷新让新节点先出现在画布上，再从源节点接一条线过去。
+      // 占位卡节点 id = offer:<key>，Git 任务节点 id = worktreeId（worker.node.create 返回）。
+      if (linkFrom) {
+        const nid = answer.worktreeId ?? (answer.key ? `offer:${answer.key}` : null)
+        if (nid && nid !== linkFrom) {
+          await window.__canvasRefresh?.()
+          await addEdge(linkFrom, nid)
+        }
+      }
     } else if (answer?.reason) {
       toast(String(answer.reason), true)
     }
   })
   card.querySelector('#fName').focus()
+}
+
+/** 拖线松手落在空白处的菜单：与右键空白画布同款的「新建四项」，选完就地建节点并自动连线。 */
+export function openLinkDropMenu(detail, actions) {
+  const { from, x, y, clientX, clientY } = detail
+  const items = [
+    { label: view.t('menuNewBot'), run: () => openCreate(null, { x, y }, 'bot', undefined, from) },
+    { label: view.t('menuNewWt'), run: () => openCreate(null, { x, y }, 'worktree', undefined, from) },
+    null,
+    { label: view.t('menuNewProjectFrame'), run: () => actions.newFrame('project', x, y) },
+    { label: view.t('menuNewGroupFrame'), run: () => actions.newFrame('group', x, y) },
+  ]
+  showCtxMenu(clientX, clientY, items)
 }
 
 // ---------- flow import (doc P1-14) ----------

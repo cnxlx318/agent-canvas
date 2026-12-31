@@ -3,7 +3,7 @@
 'use strict'
 import { ask, board, cam, live, nodeSize, persistEdits, persistFrames, persistView, pushHistory, redo, sel, STATES, ui, undo, view, toast, clearCssCache } from './state.js'
 import { centerOn, computeBounds, draw, fitView, focusRect, nodePosOf, resize, worldToScreen } from './render.js'
-import { layoutMenuItems, applyI18n, askChoice, askConfirm, askText, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, openModelPicker, promptEdgeLabel, readAsBase64, renderGroups, renderInbox, renderTemplates } from './ui.js'
+import { layoutMenuItems, applyI18n, askChoice, askConfirm, askText, buildCtxMenu, closeDrawer, hideCtxMenu, openCreate, openDrawer, openEdgeDetail, openFlowImport, openLinkDropMenu, openModelPicker, promptEdgeLabel, readAsBase64, renderGroups, renderInbox, renderTemplates } from './ui.js'
 import { fitFramesToMembers, layoutVertical, otherFrameNodeIds, relayoutFrame, scopeBounds, smartLayout } from './layout.js'
 import { iconUri } from './model-icons.js'
 
@@ -558,6 +558,11 @@ async function openLabelForEdge(from, to) {
 
 window.addEventListener('canvas:context', (event) => {
   buildCtxMenu(event.detail, ctxActions())
+})
+
+// 拖线松手落在空白处：弹出与右键空白画布同款「新建四项」，选完就地建节点并自动从源节点连线。
+window.addEventListener('canvas:linkdrop', (event) => {
+  openLinkDropMenu(event.detail, ctxActions())
 })
 
 /** Pack nodes into a frame's interior in a left-to-right, top-to-bottom grid（装框=几何入框，

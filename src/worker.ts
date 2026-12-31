@@ -1079,6 +1079,15 @@ function k(base: string): string {
     return `无限画布：${payload.snapshot.nodes.length} 个节点，${payload.snapshot.todos.length} 项待办（第 ${refreshCount} 次刷新）`
   })
 
+  // 左下角状态栏的常驻入口：一键在工作区打开整页画布标签（市场安装即可用，不依赖任何宿主补丁）。
+  orca.commands.register('agent-canvas.openPage', async () => {
+    const answer = await openBoardFile()
+    if (!answer.ok) return `无限画布：无法打开整页画布 —— ${answer.reason ?? '未知原因'}`
+    return answer.created
+      ? `无限画布：已在编辑区打开整页画布，并新建入口文件 ${BOARD_NAME}`
+      : '无限画布：已在编辑区打开整页画布'
+  })
+
   /** The board file for one board: friendly-named `.agentcanvas` written at the workspace root
    *  (editor.open only accepts relative paths inside the workspace), carrying its boardId so
    *  the editor frame reads it back through orca.document. Nodes/layout/edges live in worker

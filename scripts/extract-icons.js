@@ -35,5 +35,5 @@ let pm
 while ((pm = pngRe.exec(chunk)) !== null) {
   if (['openclaw', 'dsh', 'zcode'].includes(pm[1])) out.png[pm[1]] = pm[2]
 }
-fs.writeFileSync('H:/wuxianhuabu/orca-icons.json', JSON.stringify(out))
+fs.writeFileSync(require('node:path').join(__dirname, '..', 'orca-icons.json'), JSON.stringify(out))
 console.log('svg:', Object.keys(out.svg).join(','), '| png:', Object.keys(out.png).join(','))

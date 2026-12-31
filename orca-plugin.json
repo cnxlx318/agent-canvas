@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "agent-canvas",
   "name": "无限画布",
-  "version": "0.1.78",
+  "version": "0.1.79",
   "description": "节点式无限画布：Bot 任务的创建、依赖编排、运行状态观察与待办就地处理，支持全屏。",
   "author": {
     "name": "cnxlx318"
@@ -25,6 +25,11 @@
       "path": "images/create.png",
       "alt": "新建节点对话框，分段可选择 Bot 任务、Git 任务（工作区）、项目与群聊",
       "caption": "画布内创建：Bot / Git 任务 / 项目；群聊仅提示去桌面端"
+    },
+    {
+      "path": "images/link-drop.png",
+      "alt": "从节点端口拖出的连线松手落在空白处，弹出新建 Bot 任务、新建 Git 任务、新建项目大框、新建群聊大框四项菜单",
+      "caption": "拖线落空白=就地新建：选完自动从源节点连线"
     }
   ],
   "engines": {
@@ -59,12 +64,20 @@
       {
         "id": "agent-canvas.refresh",
         "title": "无限画布：刷新画布状态"
+      },
+      {
+        "id": "agent-canvas.openPage",
+        "title": "无限画布：在编辑区打开整页画布"
       }
     ],
     "keybindings": [
       {
         "command": "agent-canvas.refresh",
         "key": "Mod+Alt+J"
+      },
+      {
+        "command": "agent-canvas.openPage",
+        "key": "Mod+Alt+F"
       }
     ],
     "events": [
@@ -79,6 +92,13 @@
       }
     ],
     "statusBarItems": [
+      {
+        "id": "open-page",
+        "icon": "blocks",
+        "tone": "accent",
+        "tooltip": "无限画布：打开整页画布（Ctrl+Alt+F）",
+        "command": "agent-canvas.openPage"
+      },
       {
         "id": "attention",
         "icon": "bell",

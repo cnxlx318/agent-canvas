@@ -1205,8 +1205,13 @@ canvas.addEventListener('pointerup', async (event) => {
     const from = ui.linkFrom
     ui.linkFrom = null
     if (target && target.id !== from) await addEdge(from, target.id)
-    // Released over empty canvas with no target: just clear the pending wire.
-    else draw()
+    // Released over empty canvas: the wire asks what to build there — the same four
+    // create entries as the blank-canvas menu; the chosen node then wires itself to the
+    // source（拖线落空白=就地新建并自动连线，用户要求）.
+    else if (!target) {
+      window.dispatchEvent(new CustomEvent('canvas:linkdrop', { detail: { from, x: w.x, y: w.y, clientX: event.clientX, clientY: event.clientY } }))
+      draw()
+    } else draw()
   } else if (drag && drag.mode === 'resize') {
     const s = live.views[drag.id]
     if (s) persistView(drag.id, { w: s.w, h: s.h })
@@ -1299,7 +1304,7 @@ canvas.addEventListener('contextmenu', (event) => {
   draw()
 })
 
-async function addEdge(from, to) {
+export async function addEdge(from, to) {
   const answer = await ask('canvas.edgeAdd', { from, to })
   if (answer && answer.ok) {
     toast(view.t('edgeAdded'))
