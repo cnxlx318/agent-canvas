@@ -966,6 +966,27 @@ window.addEventListener('node:open', (event) => {
   openDrawer(event.detail)
   syncNodeBar() // 抽屉打开后输入条让位（交互页签接管）
 })
+// 单击节点=会话框（用户要求）：可对话节点弹下方输入条并聚焦；不可对话的给原因，
+// 不再误开详情面板（⤢/Enter 才开详情抽屉，那里会话区也已置顶）。
+window.addEventListener('canvas:nodeclick', (event) => {
+  const node = live.nodes.get(event.detail)
+  if (!node) return
+  if (!$('drawer').hidden) {
+    openDrawer(event.detail) // 抽屉开着时点别的节点 = 切到它的会话（会话区在抽屉顶部）
+    return
+  }
+  if (node.sessionId || node.worktreeId) {
+    syncNodeBar()
+    const bar = $('nodebar')
+    if (!bar.hidden) {
+      const box = $('nodebarInput')
+      box.focus()
+      box.setSelectionRange(box.value.length, box.value.length)
+    }
+    return
+  }
+  toast(node.source === 'offer' ? view.t('chatPendingCard') : view.t('chatNoWorkspace'), true)
+})
 window.addEventListener('edge:open', (event) => openEdgeDetail(event.detail))
 window.addEventListener('canvas:changed', () => {
   computeBounds()

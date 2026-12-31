@@ -1224,10 +1224,10 @@ canvas.addEventListener('pointerup', async (event) => {
       if (ui.snapFrame) snapIntoFrame(ui.snapFrame, drag.ids)
       persistEdits()
       persistFrames()
-    } else if (drag.plain && sel.nodes.size === 1 && ui.drawer !== [...sel.nodes][0]) {
-      // 单击（没拖动）= 打开该节点的会话抽屉（用户要求：点节点弹会话框）；
-      // 已开着的再点不重渲染（双击展开时不闪）。
-      window.dispatchEvent(new CustomEvent('node:open', { detail: [...sel.nodes][0] }))
+    } else if (drag.plain && sel.nodes.size === 1) {
+      // 单击（没拖动）= 会话框优先（用户要求：点节点弹会话，不是详情面板）：
+      // 可对话节点聚焦节点下的输入条；占位卡/无工作区 Bot 用 toast 说清为什么还不能聊。
+      window.dispatchEvent(new CustomEvent('canvas:nodeclick', { detail: [...sel.nodes][0] }))
     }
     window.dispatchEvent(new Event('selection:changed'))
   } else if (drag && drag.mode === 'marquee') {

@@ -459,6 +459,11 @@ export function openDrawer(nodeId) {
     drawer.append(warn)
   }
 
+  // 交互页签放最前（用户要求：点开节点先见会话，不是状态详情）：画布里直接和这个
+  // Agent 对话（发送/追加指示/读回复/上下文条/附件）。有工作区但还没开始会话的节点
+  // 也显示——空时间线，发第一条即启动会话。
+  if (node.sessionId || node.worktreeId) drawer.append(chatSection(node))
+
   const dl = document.createElement('dl')
   const rows = [
     [view.t('state'), `${meta.icon} ${view.stateLabel(node.state)}`],
@@ -655,10 +660,6 @@ export function openDrawer(nodeId) {
     }
     more.append(sect)
   }
-
-  // 交互页签：画布里直接和这个 Agent 对话（发送/追加指示/读回复/上下文条/附件）。
-  // 有工作区但还没开始会话的节点也显示——空时间线，发第一条即启动会话。
-  if (node.sessionId || node.worktreeId) drawer.append(chatSection(node))
 
   // recent log (doc P0-3)
   if (node.worktreeId) {
