@@ -942,6 +942,8 @@ canvas.addEventListener('pointerdown', (event) => {
       oy: w.y,
       start: new Map([...sel.nodes].map((id) => [id, { ...(live.layout.get(id) ?? nodePos(live.nodes.get(id))) }])),
       moved: false,
+      // 纯左键（无修饰键）才允许单击开会话框；加减选不算"点开"。
+      plain: event.button === 0 && !event.shiftKey && !event.ctrlKey && !event.metaKey,
     }
     ui.dragging = true
     draw()
@@ -1222,6 +1224,10 @@ canvas.addEventListener('pointerup', async (event) => {
       if (ui.snapFrame) snapIntoFrame(ui.snapFrame, drag.ids)
       persistEdits()
       persistFrames()
+    } else if (drag.plain && sel.nodes.size === 1 && ui.drawer !== [...sel.nodes][0]) {
+      // 单击（没拖动）= 打开该节点的会话抽屉（用户要求：点节点弹会话框）；
+      // 已开着的再点不重渲染（双击展开时不闪）。
+      window.dispatchEvent(new CustomEvent('node:open', { detail: [...sel.nodes][0] }))
     }
     window.dispatchEvent(new Event('selection:changed'))
   } else if (drag && drag.mode === 'marquee') {
