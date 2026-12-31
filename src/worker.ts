@@ -406,6 +406,15 @@ function realDeps(): Deps {
     },
     automations: async () => {
       if (cliOff()) return []
+      // 宿主原生通道（进程内，免 spawn CLI ~160ms）；worker 尚未挂载时才退回 CLI。
+      if (workerApi) {
+        try {
+          const r = await workerApi.host.call('automation.list')
+          return (r.automations ?? []) as unknown as AutomationRow[]
+        } catch {
+          /* older Orca (host API <1.8): fall through to the CLI */
+        }
+      }
       const r = await testHooks.deps.run<{ automations?: AutomationRow[] }>(['automations', 'list'], 10_000)
       return r.ok ? (r.result.automations ?? []) : null
     },
@@ -413,15 +422,19 @@ function realDeps(): Deps {
       if (cliOff()) return []
       const runs = await testHooks.deps.run<{ runs?: { id: string }[] }>(['orchestration', 'run-list', '--limit', '12'], 10_000)
       if (!runs.ok) return []
+      // 每次 CLI 都要拉起一个 Orca 运行时连接（~150ms）：逐个 run 串行 gate-list
+      // 会累计到秒级，直接 Promise.all 并发掉。
+      const perRun = await Promise.all((runs.result.runs ?? []).map(async (run) => {
+        const g = await testHooks.deps.run<{ gates?: GateRow[] }>(['orchestration', 'gate-list', '--run', run.id], 8_000)
+        return g.ok ? (g.result.gates ?? []).map((gate) => ({ ...gate, runId: run.id })) : []
+      }))
       const seen = new Set<string>()
       const gates: GateRow[] = []
-      for (const run of runs.result.runs ?? []) {
-        const g = await testHooks.deps.run<{ gates?: GateRow[] }>(['orchestration', 'gate-list', '--run', run.id], 8_000)
-        if (!g.ok) continue
-        for (const gate of g.result.gates ?? []) {
+      for (const list of perRun) {
+        for (const gate of list) {
           if ((gate.status ?? 'pending') !== 'pending' || seen.has(gate.id)) continue
           seen.add(gate.id)
-          gates.push({ ...gate, runId: run.id })
+          gates.push(gate)
         }
       }
       return gates
@@ -433,6 +446,9 @@ function realDeps(): Deps {
     },
     projects: async () => {
       if (cliOff()) return []
+      // 必须走 CLI：host project.list 回裸 uuid，而 `orca worktree create --project`
+      // 只认 project list 的 `github:`/`repo:` 前缀 id（实测裸 uuid 报 no ready setup），
+      // 换通道会让创建表单选了项目也建不出工作区。
       const r = await testHooks.deps.run<{ projects?: { id: string; displayName?: string; name?: string; hidden?: boolean }[] }>(['project', 'list'], 10_000)
       if (!r.ok) return []
       return (r.result.projects ?? [])
@@ -1572,6 +1588,14 @@ function k(base: string): string {
     }
     if (!node.worktreeId) return { ok: false, code: 'no_session', message: '该 Bot 由 Orca 管理，请在 Orca 里与它对话' }
     const agent = node.agent ?? (await testHooks.deps.agentsInstalled())[0] ?? 'omp'
+    // 宿主原生 agent.launch（与 node.rerun 同通道）：免 spawn CLI。宿主 agent 枚举比
+    // 实装列表窄（如 openclaw 不在列），失败一律退回 CLI 同一入口兜底。
+    try {
+      await workerApi?.host.call('agent.launch', { workspaceId: node.worktreeId, agent, prompt: text })
+      return { ok: true, result: {} }
+    } catch {
+      /* fall through to the CLI, which relays the real failure */
+    }
     return testHooks.deps.run(['agent', 'launch', '--agent', agent, '--worktree', node.worktreeId, '--prompt', text], 60_000)
   }
 
@@ -1798,6 +1822,9 @@ function k(base: string): string {
       return { ok: true, pendingCard: true, key, viaBot, chatOpened: chat.opened, chatBot: chat.bot ?? null }
     }
     if (!projectId) return { ok: false, reason: '请选择项目（Git worktree 需要一个项目）' }
+    // 建工作区必须走 CLI：host workspace.create 回 `identity:wt2:…` 命名空间的 id，
+    // 而节点/layout/绑定全 keyed on `worktree ps` 的 `repoId::path`（实测同一工作区两个
+    // id 对不上，节点会丢布局和绑定）；CLI 回 ps 格式 id，且本身就是 Orca 官方入口。
     const args = ['worktree', 'create', '--name', name, '--project', projectId]
     if (hostId) args.push('--host', hostId)
     if (agent) args.push('--agent', agent)
