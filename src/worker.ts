@@ -30,6 +30,11 @@ const K_PROXY_FAIL = 'proxyFailures'
 let lastGoodProxy: { name: string; at: number } | null = null
 /** `orca agent installed` 的短缓存（一次 CLI ~530ms；装卸 Agent 是低频事件）。 */
 let agentsCache: { at: number; ids: string[] } | null = null
+/** bot 名 → 头像字段（`mascot:<KEY>`）：syncBotAvatars 扫 ~/.orca/bots 维护的内存映射，
+ *  build() 直接读——worktree 型 Bot 节点的头像就靠它（bot list 没有 avatar 字段，
+ *  而 bot.json 的目录名可能 ≠ bot.name，按名拼路径会扑空）。 */
+let botAvatarMap: Record<string, string> = {}
+let botAvatarJson = ''
 /** 同步核验（wait+转写窗口）的定性结果。慢死是同步窗口分辨不了的（实测 error 晚
  *  30 秒+ 才落账、且 error 前先落一条 401 文本的 message——"已开跑"也是假信号）：
  *  这类一律回 check（待复核占位），由后台 proxyRecheckPass 用 wait 回执定性。
@@ -392,10 +397,11 @@ export type Deps = {
 
 // Tests swap these; Orca always uses the real ones. `resetProxyCache` keeps the module-level
 // healthy-proxy cache from leaking between tests.
-export const testHooks: { deps: Deps; resetProxyCache: () => void; recheckProxyPending: (onTouched: () => void) => Promise<void>; proxyIdle: () => Promise<void> } = {
+export const testHooks: { deps: Deps; resetProxyCache: () => void; recheckProxyPending: (onTouched: () => void) => Promise<void>; proxyIdle: () => Promise<void>; setBotAvatars: (map: Record<string, string>) => void } = {
   deps: realDeps(),
-  resetProxyCache: () => { lastGoodProxy = null },
+  resetProxyCache: () => { lastGoodProxy = null; botAvatarMap = {}; botAvatarJson = '' },
   proxyIdle,
+  setBotAvatars: (map) => { botAvatarMap = map },
   recheckProxyPending: (onTouched) =>
     proxyRecheckPass(recheckHooks ? { ...recheckHooks, onTouched } : { board: () => null, persistBindings: async () => undefined, onTouched }),
 }
@@ -432,20 +438,7 @@ function realDeps(): Deps {
     botList: async () => {
       if (cliOff()) return []
       const r = await testHooks.deps.run<{ bots?: BotRow[] }>(['bot', 'list'], 20_000)
-      if (!r.ok) return null
-      const bots = r.result.bots ?? []
-      // bot list has no avatar; read it from each bot's own bot.json (~/.orca/bots/<name>/bot.json).
-      const home = process.env.USERPROFILE ?? process.env.HOME ?? ''
-      for (const bot of bots) {
-        try {
-          const raw = await readFile(`${home}\\.orca\\bots\\${bot.name}\\bot.json`, 'utf8')
-          const parsed = JSON.parse(raw) as { avatar?: unknown }
-          bot.avatar = typeof parsed.avatar === 'string' ? parsed.avatar : null
-        } catch {
-          bot.avatar = null
-        }
-      }
-      return bots
+      return r.ok ? (r.result.bots ?? []) : null
     },
     hostList: async () => {
       if (cliOff()) return []
@@ -711,8 +704,10 @@ async function syncBotMascots(): Promise<void> {
   }
 }
 
-/** Read every bot's avatar field straight from ~/.orca/bots/<name>/bot.json and push it into
- *  storage, so the panel can paint the node avatar without waiting on a bot-list rebuild. */
+/** Read every bot's avatar field straight from ~/.orca/bots/<name>/bot.json (the folder name
+ *  may differ from the bot's display name; bot.json's own `name` wins). Keeps the in-memory
+ *  botAvatarMap fresh for build(); pushes to storage only on actual change — an unconditional
+ *  write every 30s used to re-trigger onDidChange → a full scene rebuild while idle. */
 async function syncBotAvatars(): Promise<void> {
   try {
     const home = process.env.USERPROFILE ?? process.env.HOME ?? ''
@@ -723,12 +718,20 @@ async function syncBotAvatars(): Promise<void> {
     for (const name of names) {
       try {
         const parsed = JSON.parse(await readFile(`${dir}\\${name}\\bot.json`, 'utf8')) as { name?: unknown; avatar?: unknown }
-        const botName = typeof parsed.name === 'string' ? parsed.name : name
-        out[botName] = typeof parsed.avatar === 'string' ? parsed.avatar : ''
+        const avatar = typeof parsed.avatar === 'string' ? parsed.avatar : ''
+        // Key by BOTH the folder name (= `orca bot list` name = worktree.bot, what the canvas
+        // nodes actually carry) and bot.json's display name — they differ for bots created with
+        // a Chinese name in an ASCII folder (实测: 目录 swf-control ↔ 显示名「软件控制(配置/变更)」).
+        out[name] = avatar
+        if (typeof parsed.name === 'string' && parsed.name !== name) out[parsed.name] = avatar
       } catch {
         /* unreadable bot folder: skip */
       }
     }
+    botAvatarMap = out
+    const json = JSON.stringify(out)
+    if (json === botAvatarJson) return
+    botAvatarJson = json
     await workerApi?.storage.set(K_AVATARS, out)
   } catch {
     /* best-effort */
@@ -923,6 +926,7 @@ function k(base: string): string {
       customEdges: store.edges,
       customGroups: store.groups,
       nodeTemplates: store.nodeTemplates,
+      botAvatars: botAvatarMap,
       warnings,
     })
 

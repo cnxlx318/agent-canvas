@@ -99,6 +99,24 @@ test('worktrees become nodes with parent edges, offline marks, and a blocked tod
   await worker.deactivate()
 })
 
+test('bot nodes paint the avatar from the scanned bot.json map (worktree bots too)', async () => {
+  // 断链修复：worktree 型 Bot 节点（bot list 没有 avatar 字段）的头像来自 syncBotAvatars
+  // 扫出的映射；映射按「bot.json 显示名」和「目录名(=wt.bot)」双键注入。
+  fixture()
+  main.testHooks.deps = {
+    ...main.testHooks.deps,
+    worktreePs: async () => [{ worktreeId: 'wt-bot', hostId: 'local', bot: 'swf-control', botHome: true, displayName: '软件控制(配置/变更)', agents: [] }],
+  }
+  // 目录名（swf-control=wt.bot 携带的）与 bot.json 显示名（画布标题）键都能命中。
+  main.testHooks.setBotAvatars({ 'swf-control': 'mascot:J1', '软件控制(配置/变更)': 'mascot:J1', 审查员: 'mascot:F1' })
+  const worker = await mountWorker(main, { host: host() })
+  const payload = await state(worker)
+  const nodes = new Map(payload.snapshot.nodes.map((n) => [n.id, n]))
+  assert.equal(nodes.get('wt-bot')?.avatar, 'mascot:J1', 'worktree 型 Bot 节点必须从映射拿到头像')
+  assert.equal(nodes.get('bot:审查员')?.avatar, 'mascot:F1', '无工作区的 Bot 节点同样走映射（bot.avatar 字段已删）')
+  await worker.deactivate()
+})
+
 test('manual edges are refused when they would close a cycle', async () => {
   fixture()
   const worker = await mountWorker(main, { host: host() })

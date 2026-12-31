@@ -43,7 +43,7 @@ export type PsWorktree = {
   linkedGitLabIssue?: string | null
   linkedItems?: { kind?: string; url?: string; label?: string }[]
 }
-export type BotRow = { id: string; name: string; agent?: string | null; paused?: boolean; specialty?: string; linked?: unknown[]; chats?: { count?: number; home?: boolean }; avatar?: string | null }
+export type BotRow = { id: string; name: string; agent?: string | null; paused?: boolean; specialty?: string; linked?: unknown[]; chats?: { count?: number; home?: boolean } }
 export type HostRow = { id: string; name: string; kind?: string; connected?: boolean; machineName?: string }
 export type AutomationRow = { id: string; name: string; workspaceId?: string | null; projectId?: string | null; schedule?: string | null; nextRunAt?: number | null; enabled?: boolean; hostId?: string | null }
 export type GateRow = { id: string; task?: string | null; question?: string; options?: string[]; createdAt?: number; status?: string; runId?: string | null }
@@ -62,6 +62,9 @@ export type SceneInput = {
   /** node id → template id, recorded by the worker when a node was created from a template.
    *  Template boards keep only their own nodes (each template is its own canvas). */
   nodeTemplates?: Record<string, string>
+  /** bot 名 → 头像字段（`mascot:<KEY>`），worker 扫 ~/.orca/bots 各 bot.json 出来的全量
+   *  映射（bot list 没有 avatar 字段；按名字直接拼路径读会在目录名≠显示名时扑空）。 */
+  botAvatars?: Record<string, string>
   warnings?: string[]
 }
 
@@ -116,6 +119,7 @@ export function buildScene(input: SceneInput): Snapshot {
 
   const botDefaultAgent = new Map<string, string>()
   for (const b of input.bots) if (b.agent) botDefaultAgent.set(b.name, b.agent)
+  // 头像统一从 botAvatars 取（worker 扫描 bot.json 的映射）：worktree 节点与 Bot 节点共用。
 
   // 1. Worktrees → nodes. A worktree is the doc's "task instance with its own workspace/session".
   for (const wt of input.psWorktrees) {
@@ -146,6 +150,7 @@ export function buildScene(input: SceneInput): Snapshot {
       todoCount: 0,
       bot: wt.bot ?? null,
       botHome: wt.botHome ?? false,
+      avatar: (wt.bot ? (input.botAvatars?.[wt.bot] || null) : null),
       worktreeId: wt.worktreeId,
       path: wt.path ?? null,
       branch: wt.branch ?? null,
@@ -178,7 +183,7 @@ export function buildScene(input: SceneInput): Snapshot {
       todoCount: 0,
       bot: bot.name,
       botHome: true,
-      avatar: bot.avatar ?? null,
+      avatar: input.botAvatars?.[bot.name] ?? null,
       worktreeId: null,
       source: 'bot',
     }
