@@ -173,6 +173,10 @@ async function refresh() {
 
 orca.plugin.on('canvas.changed', (payload) => ingest(payload))
 orca.plugin.on('canvas.error', ({ action, reason }) => toast(`${action}: ${reason}`, true))
+// 后台代发把卡片送出去了才提示"去点确认"：点击本身早已秒回（占位先上画布）。
+orca.plugin.on('canvas.offerSent', ({ name, bot, chatOpened }) =>
+  toast(`「${name}」的创建卡片已发出：${chatOpened ? view.t('createdChatOpened', bot) : view.t('createdViaBot', bot)}`)
+)
 orca.on('theme', () => {
   clearCssCache()
   draw()
@@ -539,7 +543,7 @@ stage.addEventListener('drop', async (e) => {
   const at = { x: (e.clientX - rect.left - cam.x) / cam.scale - 104, y: (e.clientY - rect.top - cam.y) / cam.scale - 48 }
   if (template.members) {
     const answer = await ask('flow.drop', { id: template.id, x: at.x, y: at.y })
-    if (answer?.ok) toast(answer.chatOpened && answer.chatBot ? `${view.t('created')}：${answer.created} — ${view.t('createdChatOpened', answer.chatBot)}` : `${view.t('created')}：${answer.created}`)
+    if (answer?.ok) toast(`${answer.created}${view.lang === 'zh' ? ' 张卡片' : ' cards'}${answer.sending ? ' — ' + view.t('createdSending') : ''}`)
     else if (answer?.reason) toast(String(answer.reason), true)
     return
   }

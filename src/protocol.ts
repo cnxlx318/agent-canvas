@@ -94,9 +94,10 @@ declare module 'orca' {
         x?: number
         y?: number
       }
-      /** viaBot：卡片经哪只现有 Bot 的会话代发（宿主只认 Bot 会话发的创建卡片）。
-       *  chatOpened/chatBot：建卡瞬间已自动打开该 Bot 的确认会话（只剩亲手点 Create bot）。 */
-      output: { ok: boolean; reason?: string; worktreeId?: string; pendingCard?: boolean; key?: string; viaBot?: string | null; chatOpened?: boolean; chatBot?: string | null }
+      /** sending=true：占位卡已上画布、卡片正借现有 Bot 的会话后台代发（宿主只认 Bot
+       *  会话发的创建卡片，整链 ~2-10s 不挡点击）；发出/失败由 canvas.offerSent /
+       *  canvas.error 推送收尾，占位「去确认」跳转。 */
+      output: { ok: boolean; reason?: string; worktreeId?: string; pendingCard?: boolean; key?: string; sending?: boolean }
     }
     /** 绑定目录：Orca 侧的 Bot 与会话（按 workspace 归并），每条带 bound（已绑定=在画布上）。
      *  绑定模型：画布创建的自动绑定；Orca 侧创建的默认不上画布，须 node.bind 接入。 */
@@ -167,13 +168,16 @@ declare module 'orca' {
       input: { name: string; members: FlowMember[]; edges: { from: number; to: number }[] }
       output: { ok: boolean; id?: string; reason?: string }
     }
-    /** Drop a flow template: one create card per member, laid out around the drop point. */
-    'flow.drop': { input: { id: string; x: number; y: number }; output: { ok: boolean; created: number; reason?: string; chatOpened?: boolean; chatBot?: string | null } }
+    /** Drop a flow template: one create card per member, laid out around the drop point.
+     *  sending=true：占位已落画布，各成员的卡片在后台逐张代发（完成推送 canvas.offerSent）。 */
+    'flow.drop': { input: { id: string; x: number; y: number }; output: { ok: boolean; created: number; reason?: string; sending?: boolean } }
   }
 
   interface PluginPanelEvents {
     /** Pushed after every live change: agents, worktrees, hosts, automations, gates. */
     'canvas.changed': CanvasStatePayload
+    /** 后台代发把创建卡片送出去了：chatOpened=已自动跳到放卡片的 Bot 会话。 */
+    'canvas.offerSent': { name: string; bot: string; chatOpened: boolean }
     /** A CLI action failed; the panel shows the reason rather than guessing. */
     'canvas.error': { action: string; reason: string }
   }

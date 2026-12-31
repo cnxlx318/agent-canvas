@@ -134,6 +134,10 @@ export type OfferRow = {
   accepted?: boolean
   /** 借 Bot 会话代发且尚未复核出结果时挂在这里；复核判坏=撤占位，判好=清空。 */
   proxyCheck?: ProxyCheck | null
+  /** 占位已上画布、代发链还在后台跑（send→wait→转写核验 ~8s）；完成/失败由后台收尾改写。 */
+  sending?: boolean
+  /** 代发落点（哪只 Bot 的哪个会话）：占位「去确认」直达，不用扫各 Bot 找 marker。 */
+  via?: { bot: string; sid: string } | null
 }
 
 export type AuditEntry = { at: number; action: string; detail: string }

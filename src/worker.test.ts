@@ -144,11 +144,16 @@ test('bot create gated by host → the card goes out through an existing bot cha
   const calls: string[][] = []
   fixture()
   // 宿主门复现：直连 bot create --offer 被拒（插件不是 Bot 会话），代理链必须接管。
-  // 转写核验（agent read）返回「marker 已落账、无 error」= 健康收单。
+  // gate 卡住后台链第一跳，好验证"占位先上画布、发送进行中"的中间态。
+  const gate = Promise.withResolvers<void>()
+  const release = gate.resolve
   main.testHooks.deps.run = async <T>(args: string[]): Promise<CliResult<T>> => {
     calls.push(args)
     if (args[0] === 'bot' && args[1] === 'create') return { ok: false, code: 'invalid_argument', message: "Run this from a bot's chat." }
-    if (args[0] === 'bot' && args[1] === 'chats') return { ok: true, result: { chats: [{ id: 'sess-home', title: 'Home' }] } as T }
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      await gate.promise
+      return { ok: true, result: { chats: [{ id: 'sess-home', title: 'Home' }] } as T }
+    }
     if (args[0] === 'agent' && args[1] === 'send') return { ok: true, result: { receipt: { requestId: 'req-1' } } as T }
     // 健康会话：wait 到 done/success（真机实测），核验第一步就收单。
     if (args[0] === 'agent' && args[1] === 'wait') return { ok: true, result: { status: 'done', outcome: 'success' } as T }
@@ -156,13 +161,16 @@ test('bot create gated by host → the card goes out through an existing bot cha
   }
   const worker = await mountWorker(main, { host: host() })
   await state(worker)
+  // 点击秒回：占位先上画布（sending 态），代发链在后台排队跑完才出确认会话。
   const created = await worker.request('node.create', { kind: 'bot', name: '新员工', purpose: '做测试', x: 10, y: 20 })
   assert.equal(created.ok, true, `代发起必须成功，实际: ${created.reason}`)
-  assert.equal(created.viaBot, '审查员', '卡片记明经哪只 Bot 代发')
+  assert.equal(created.sending, true, '点击秒回：卡片转后台代发')
   assert.ok(created.pendingCard, '画布上挂等待确认的占位节点')
-  // 秒开：建卡成功的同时确认会话被自动打开（用户只剩在卡片上点 Create bot）。
-  assert.equal(created.chatOpened, true, '建卡瞬间自动打开发卡片的 Bot 会话')
-  assert.equal(created.chatBot, '审查员')
+  const midState = await state(worker)
+  assert.equal(midState.snapshot.nodes.find((n) => n.id === `offer:${created.key}`)?.summary, '正在通过 Bot 会话发出创建卡片…', '后台发送中占位显示"正在发出"')
+  release()
+  await main.testHooks.proxyIdle()
+  // 后台代发完成：秒开发卡片的 Bot 会话（用户只剩在卡片上点 Create bot）。
   assert.ok(calls.some((a) => a[0] === 'bot' && a[1] === 'chats' && a[2] === 'open' && a[4] === '--bot' && a[5] === '审查员'), 'open 的是代发 Bot 的会话')
   const send = calls.find((a) => a[0] === 'agent' && a[1] === 'send')
   assert.ok(String(send?.[3] ?? '').includes('orca bot create --offer'), '代发内容含完整建卡命令')
@@ -170,14 +178,19 @@ test('bot create gated by host → the card goes out through an existing bot cha
   const st = await state(worker)
   const offerNode = st.snapshot.nodes.find((n) => n.id === `offer:${created.key}`)
   assert.equal(offerNode?.summary, '等待在 Orca 卡片中确认创建')
-  // 代理也失败时给出理由而不是假装成功。
+  // 代理也失败时：占位已上画布（秒回 ok），后台链负责撤卡+报因。
   main.testHooks.deps.run = async <T>(args: string[]): Promise<CliResult<T>> => {
     if (args[0] === 'bot' && args[1] === 'create') return { ok: false, code: 'invalid_argument', message: "Run this from a bot's chat." }
     return { ok: true, result: { chats: [] } as T }
   }
   const dead = await worker.request('node.create', { kind: 'bot', name: '另一个人', purpose: '没会话' })
-  assert.equal(dead.ok, false)
-  assert.ok(String(dead.reason).includes('没有可用的 Bot 会话'), `理由要说清代发失败：${dead.reason}`)
+  assert.equal(dead.ok, true)
+  assert.equal(dead.sending, true)
+  await main.testHooks.proxyIdle()
+  const afterDead = await state(worker)
+  assert.ok(!afterDead.snapshot.nodes.some((n) => n.id === `offer:${dead.key}`), '代发失败的占位必须被后台撤掉')
+  const errPost = worker.posts.find((p) => p.event === 'canvas.error') as { payload?: { reason?: string } } | undefined
+  assert.ok(String(errPost?.payload?.reason ?? '').includes('没有可用的 Bot 会话'), `失败原因要经推送说清：${errPost?.payload?.reason}`)
   await worker.deactivate()
 })
 
@@ -203,13 +216,15 @@ test('proxy bot chat dies (broken model) → it gets banned and the next bot is 
   }
   const worker = await mountWorker(main, { host: host() })
   await state(worker)
-  const created = await worker.request('node.create', { kind: 'bot', name: '新员工', purpose: '做测试' })
-  assert.equal(created.ok, true, `坏助手拉黑后必须由好助手代发，实际: ${created.reason}`)
-  assert.equal(created.viaBot, '好助手')
+  await worker.request('node.create', { kind: 'bot', name: '新员工', purpose: '做测试' })
+  await main.testHooks.proxyIdle()
+  // 后台链里：坏助手 wait=done/failure 被拉黑，好助手接手代发成功。
+  assert.ok(calls.some((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'sess-good'), '坏助手拉黑后必须由好助手代发')
   // 再来一次：坏助手已被拉黑，不再碰它（不重复给坏会话投毒、不重复弹失败窗）。
   calls.length = 0
   const again = await worker.request('node.create', { kind: 'bot', name: '另一个人', purpose: '再看拉黑' })
   assert.equal(again.ok, true)
+  await main.testHooks.proxyIdle()
   assert.ok(!calls.some((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'sess-bad'), '拉黑的 Bot 不该再被投消息')
   await worker.deactivate()
 })
@@ -730,7 +745,8 @@ test('a proxy card whose session dies late: recheck bans the bot and removes the
   const worker = await mountWorker(main, { host: host() })
   await state(worker)
   const created = await worker.request('node.create', { kind: 'bot', name: '慢死卡', purpose: '测试' })
-  assert.equal(created.ok, true, `收单本身要成功（结果未知时挂占位），实际: ${created.reason}`)
+  assert.equal(created.ok, true, `占位必须先上画布（后台代发），实际: ${created.reason}`)
+  await main.testHooks.proxyIdle()
   const st1 = await state(worker)
   const ph = st1.snapshot.nodes.find((n) => n.id === `offer:${created.key}`)
   assert.ok(String(ph?.summary).includes('正在核验'), '收单待复核的占位要说"正在核验"')
@@ -741,8 +757,11 @@ test('a proxy card whose session dies late: recheck bans the bot and removes the
   const errPost = worker.posts.find((p) => p.event === 'canvas.error') as { payload?: { reason?: string } } | undefined
   assert.ok(String(errPost?.payload?.reason).includes('慢死助手'), '面板必须收到代发失败的 toast 事件')
   const again = await worker.request('node.create', { kind: 'bot', name: '下一张', purpose: '测试拉黑' })
-  assert.equal(again.ok, false, '拉黑后没有其他可用 Bot，必须报错而不是再投慢死会话')
-  assert.ok(!calls.slice(calls.length - 1).some((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'sess-slow'), '拉黑的会话不得再被投消息')
+  assert.equal(again.ok, true, '占位仍先上画布；拉黑后的失败由后台链判出并撤卡')
+  await main.testHooks.proxyIdle()
+  assert.ok(!calls.slice(calls.length - 2).some((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'sess-slow'), '拉黑的会话不得再被投消息')
+  const st3 = await state(worker)
+  assert.ok(!st3.snapshot.nodes.some((n) => n.id === `offer:${again.key}`), '拉黑导致无可用 Bot 时占位也要撤掉')
   await worker.deactivate()
 })
 
@@ -783,14 +802,16 @@ test('verification reads the wait outcome: a done/failure session never counts a
   }
   const worker = await mountWorker(main, { host: host() })
   await state(worker)
-  const created = await worker.request('node.create', { kind: 'bot', name: '新员工', purpose: '做测试' })
-  assert.equal(created.ok, true, `坏助手被判死后必须由好助手代发，实际: ${created.reason}`)
-  assert.equal(created.viaBot, '好助手')
+  await worker.request('node.create', { kind: 'bot', name: '新员工', purpose: '做测试' })
+  await main.testHooks.proxyIdle()
+  // 后台链里：坏助手转写判死被拉黑，好助手接手代发。
+  assert.ok(calls.some((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'sess-good'), `坏助手被判死后必须由好助手代发：${JSON.stringify(calls.map((a) => a.slice(0, 3)))}`)
   // 坏助手进了拉黑表：再建一次不碰它的会话。
   calls.length = 0
   main.testHooks.resetProxyCache()
   const again = await worker.request('node.create', { kind: 'bot', name: '再验证', purpose: '拉黑生效' })
   assert.equal(again.ok, true)
+  await main.testHooks.proxyIdle()
   assert.ok(!calls.some((a) => a[0] === 'agent' && a[1] === 'send' && a[2] === 'sess-bad'), '被拉黑的 Bot 不得再被投消息')
   await worker.deactivate()
 })

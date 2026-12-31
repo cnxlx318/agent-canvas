@@ -328,7 +328,7 @@ async function placeTemplateCenter(template) {
   const at = { x: (rect.width / 2 - cam.x) / cam.scale - 104, y: (rect.height / 2 - cam.y) / cam.scale - 48 }
   if (template.members) {
     const answer = await ask('flow.drop', { id: template.id, x: at.x, y: at.y })
-    if (answer?.ok) toast(answer.chatOpened && answer.chatBot ? `${view.t('created')}：${answer.created} — ${view.t('createdChatOpened', answer.chatBot)}` : `${view.t('created')}：${answer.created}`)
+    if (answer?.ok) toast(`${answer.created}${view.lang === 'zh' ? ' 张卡片' : ' cards'}${answer.sending ? ' — ' + view.t('createdSending') : ''}`)
     else if (answer?.reason) toast(String(answer.reason), true)
     return
   }
@@ -407,7 +407,7 @@ export function renderGroups() {
       const rect = document.getElementById('view').getBoundingClientRect()
       const w = { x: (-cam.x + rect.width / 2) / cam.scale, y: (-cam.y + rect.height / 2) / cam.scale }
       const answer = await ask('flow.drop', { id: group.id, x: w.x - 260, y: w.y - 120 })
-      if (answer?.ok) toast(answer.chatOpened && answer.chatBot ? `${view.t('created')}：${answer.created} — ${view.t('createdChatOpened', answer.chatBot)}` : `${view.t('created')}：${answer.created}`)
+      if (answer?.ok) toast(`${answer.created}${view.lang === 'zh' ? ' 张卡片' : ' cards'}${answer.sending ? ' — ' + view.t('createdSending') : ''}`)
       else if (answer?.reason) toast(String(answer.reason), true)
     })
     const del = document.createElement('button')
@@ -1741,7 +1741,11 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
   // 面（实测：两 Bot 同坐标，后建的"凭空消失"）。往右下步进躲开已有节点。
   const positions = at ?? nextFreeSpot({ x: (-cam.x + window.innerWidth / 2) / cam.scale, y: (-cam.y + window.innerHeight / 2) / cam.scale })
   // The agent list is read live so a newly installed agent shows up here too (Orca's own rule).
-  const installed = await ask('agent.installed', {})
+  // 目录与 Agent 清单互不依赖：并行拉（串行两次 worker 往返 ~1.6s，是"点新建半天才出表单"
+  // 的大头），表单先渲染、Bot 下拉稍后填。
+  const installedR = ask('agent.installed', {})
+  const catalogR = ask('canvas.catalog', {})
+  const installed = await installedR
   const agentList = installed?.ok && installed.agents.length > 0 ? installed.agents : ['claude', 'codex', 'omp']
   card.innerHTML = `
     <h3>${esc(view.t('createTitle'))}</h3>
@@ -1790,7 +1794,7 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
   const seg = card.querySelectorAll('[data-kind]')
   // 目录直接读 Orca（canvas.catalog：Bot+会话，带 bound 标记）：绑定模型下未绑定的
   // Orca 会话不上画布，要在这里选「未绑定」视图接入；「已绑定」视图看已在画布上的。
-  const cat = await ask('canvas.catalog', {})
+  const cat = await catalogR
   if (cat && !cat.ok && cat.reason) toast(String(cat.reason), true)
   const catalog = cat?.ok ? cat : { bots: [], sessions: [] }
   const rows = {
@@ -1942,14 +1946,14 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
     ok.textContent = view.t('create')
     if (answer?.ok) {
       close()
+      // 秒回：sending=卡片在后台代发（canvas.offerSent 推送时再报确认会话），
+      // 不再把整条代发链 (~2-10s) 挡在按钮上。
       toast(
-        answer.chatOpened
-          ? view.t('createdChatOpened', answer.chatBot ?? answer.viaBot ?? '')
-          : answer.viaBot
-            ? view.t('createdViaBot', answer.viaBot)
-            : answer.pendingCard
-              ? `${view.t('created')} — ${view.t('createdHint')}`
-              : view.t('wtCreated')
+        answer.sending
+          ? view.t('createdSending')
+          : answer.pendingCard
+            ? `${view.t('created')} — ${view.t('createdHint')}`
+            : view.t('wtCreated')
       )
       // 拖线落空白→就地新建：刷新让新节点先出现在画布上，再从源节点接一条线过去。
       // 占位卡节点 id = offer:<key>，Git 任务节点 id = worktreeId（worker.node.create 返回）。
