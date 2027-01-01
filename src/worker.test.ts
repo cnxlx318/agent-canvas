@@ -146,51 +146,73 @@ test('layout and groups persist so a reopen restores positions', async () => {
   await second.deactivate()
 })
 
-/** 无障碍树桩：模拟官方「新建 bot」链（＋钮 → 菜单项 → 对话框两个字段），记录点击与预填。 */
+/** 无障碍树桩：照真机抓到的官方「新建 bot」链复刻（＋钮的 Expand → 菜单项 → 对话框两个
+ *  SetValue 字段），并记录每一次调用——整条链必须全程后台，任何一次抢前台都要能在这里被抓到。 */
 function guiStub() {
   const calls: string[][] = []
   let stage: 'closed' | 'menu' | 'dialog' = 'closed'
   let prefilledName = ''
-  let typedPurpose = ''
+  let prefilledPurpose = ''
+  // 真机取证：`orca computer` 的每个动作都回一份"动作之后"的界面快照，索引就地可用。
+  // 桩照这个行为来，才能测出 worker 有没有白等一次 get-app-state（那多出来的 ~2.5s 就是
+  // 用户等建卡按钮的那点延迟）。
+  const snapshot = (): { snapshot: { treeText: string } } => {
+    const lines = ['0 window Orca']
+    if (stage === 'closed') lines.push('41 按钮 新建 bot、群聊或文件夹, Secondary Actions: Expand')
+    if (stage === 'menu') lines.push('36 菜单 新建 bot、群聊或文件夹', '37 菜单项 新建 bot', '38 菜单项 新建群聊', '39 菜单项 新建文件夹')
+    if (stage === 'dialog') {
+      lines.push(
+        '37 对话框 新建 bot',
+        `41 编辑 名称${prefilledName ? `, Value: ${prefilledName}` : ''}, Secondary Actions: SetValue`,
+        `43 编辑 身份${prefilledPurpose ? `, Value: ${prefilledPurpose}` : ''}, Secondary Actions: SetValue`,
+        '53 按钮 创建',
+        '54 按钮 关闭'
+      )
+    }
+    return { snapshot: { treeText: lines.join('\n') } }
+  }
+  const refused = <T,>(code: string, message: string): CliResult<T> => ({ ok: false, code, message }) as { ok: false; code: string; message: string } & CliResult<T>
   main.testHooks.deps.run = async <T>(args: string[]): Promise<CliResult<T>> => {
     calls.push(args)
     if (args[0] !== 'computer') return { ok: true, result: {} as T }
-    if (args[1] === 'get-app-state') {
-      const lines = ['0 window Orca']
-      if (stage !== 'dialog') lines.push('41 按钮 新建 bot、群聊或文件夹, Secondary Actions: Expand')
-      if (stage === 'menu') lines.push('53 菜单项 新建 bot', '54 菜单项 新建群聊')
-      if (stage === 'dialog') {
-        lines.push('52 对话框 新建 bot', `57 编辑 名称${prefilledName ? `, Value: ${prefilledName}` : ''}`, '59 编辑 身份', '69 按钮 创建', '90 按钮 关闭')
-      }
-      return { ok: true, result: { snapshot: { treeText: lines.join('\n') } } as T }
+    const snap = (): CliResult<T> => ({ ok: true, result: snapshot() as T })
+    const idx = args[args.indexOf('--element-index') + 1]
+    if (args[1] === 'get-app-state') return snap()
+    if (args[1] === 'perform-secondary-action') {
+      if (idx !== '41' || args[args.indexOf('--action') + 1] !== 'Expand') return refused('action_forbidden', `测试桩只认 ＋ 钮的 Expand，收到 ${idx}/${args[args.indexOf('--action') + 1]}`)
+      stage = 'menu'
+      return snap()
     }
     if (args[1] === 'click') {
-      const idx = args[args.indexOf('--element-index') + 1]
-      if (idx === '41') stage = 'menu'
-      else if (idx === '53') stage = 'dialog'
-      else if (idx === '59') stage = 'dialog'
-      else return { ok: false, code: 'clicked_forbidden', message: `测试桩只认新建链的索引，点到 ${idx}` } as { ok: false; code: string; message: string } & CliResult<T>
-      return { ok: true, result: {} as T }
+      if (idx !== '37') return refused('clicked_forbidden', `测试桩只认菜单项「新建 bot」的索引，点到 ${idx}`)
+      stage = 'dialog'
+      return snap()
     }
     if (args[1] === 'set-value') {
-      prefilledName = args[args.indexOf('--value') + 1] ?? ''
-      return { ok: true, result: {} as T }
+      const value = args[args.indexOf('--value') + 1] ?? ''
+      if (idx === '41') prefilledName = value
+      else if (idx === '43') prefilledPurpose = value
+      else return refused('setvalue_forbidden', `测试桩只认两个输入框，写到了 ${idx}`)
+      return snap()
     }
-    if (args[1] === 'type-text') {
-      typedPurpose = args[args.indexOf('--text') + 1] ?? ''
-      return { ok: true, result: {} as T }
+    if (args[1] === 'press-key') {
+      if (args[args.indexOf('--key') + 1] === 'Escape') stage = 'closed'
+      return snap()
     }
-    return { ok: true, result: {} as T }
+    return snap()
   }
   return {
     calls,
     prefilled: () => prefilledName,
-    typed: () => typedPurpose,
-    clicked: (idx: string) => calls.some((a) => a[0] === 'computer' && a[1] === 'click' && a[a.indexOf('--element-index') + 1] === idx),
+    purpose: () => prefilledPurpose,
+    expanded: () => calls.some((a) => a[1] === 'perform-secondary-action' && a[a.indexOf('--element-index') + 1] === '41'),
+    clicked: (idx: string) => calls.some((a) => a[1] === 'click' && a[a.indexOf('--element-index') + 1] === idx),
+    /** 抢前台的两种形态：--restore-window（把窗口拉到前台并接管输入）与 type-text（往前台焦点敲字）。 */
+    takeover: () => calls.filter((a) => a.includes('--restore-window') || a[1] === 'type-text').map((a) => a.join(' ')),
   }
 }
 
-test('bot creation opens the official dialog prefilled and never presses 创建', async () => {
+test('bot creation opens the official dialog prefilled in the background and never presses 创建', async () => {
   fixture()
   const gui = guiStub()
   main.testHooks.deps.botList = async () => [{ id: 'b1', name: '审查员', agent: 'claude' }]
@@ -199,12 +221,22 @@ test('bot creation opens the official dialog prefilled and never presses 创建'
   const created = await worker.request('node.create', { kind: 'bot', name: '新员工', purpose: '做测试', x: 10, y: 20 })
   assert.equal(created.ok, true, `拉官方窗口必须成功，实际: ${created.reason}`)
   assert.equal(created.openedDialog, true)
-  assert.ok(gui.clicked('41'), '第一步点侧边栏 Bots 的 ＋')
-  assert.ok(gui.clicked('53'), '第二步点菜单项「新建 bot」（不是 54 新建群聊）')
-  assert.equal(gui.prefilled(), '新员工', '名称用 set-value 预填')
-  assert.equal(gui.typed(), '做测试', '身份是 textarea：点进去再敲字')
-  assert.ok(!gui.clicked('69'), '绝不代点「创建」——那是人的确认动作')
-  assert.ok(!gui.clicked('90'), '绝不碰「关闭」（实测它触发整窗关闭确认）')
+  assert.ok(gui.expanded(), '第一步展开侧边栏 Bots 的 ＋（Expand 辅助动作）')
+  assert.ok(gui.clicked('37'), '第二步点菜单项「新建 bot」（不是「新建群聊」）')
+  assert.equal(gui.prefilled(), '新员工', '名称用 SetValue 预填')
+  assert.equal(gui.purpose(), '做测试', '身份也走 SetValue（真机实测 textarea 写得进），不再敲字')
+  assert.deepEqual(gui.takeover(), [], '全程不得抢前台：不许 --restore-window，也不许 type-text')
+  assert.ok(!gui.clicked('53'), '绝不代点「创建」——那是人的确认动作')
+  assert.ok(!gui.clicked('54'), '绝不碰「关闭」（实测它触发整窗关闭确认）')
+  // 顺利路径的调用序列就是真机取证过的那 5 次（2.7+1.0+1.0+0.7+0.8 ≈ 6s）：取树 → Expand ＋
+  // → 点菜单项 → 写名称 → 写职责。索引都来自上一步动作自带的快照，所以一次多余的
+  // get-app-state 都不该有——每多一次就是白等 ~2.5s。
+  assert.deepEqual(
+    gui.calls.filter((a) => a[0] === 'computer').map((a) => a.slice(1, 2).join('')),
+    ['get-app-state', 'perform-secondary-action', 'click', 'set-value', 'set-value'],
+    `官方窗口链的调用序列：${gui.calls.map((a) => a.slice(1, 2).join('')).join(' → ')}`
+  )
+  assert.equal(gui.calls.filter((a) => a[1] === 'perform-secondary-action' && a.includes('Expand')).length, 1, '＋ 钮走它自带的 Expand 辅助动作')
   // bot 还没被创建：画布上不该出现它的节点（意图只挂在待创建表上）。
   const before = await state(worker)
   assert.ok(!before.snapshot.nodes.some((n) => n.id === 'bot:新员工'), '窗口没点创建前不上画布')
@@ -301,6 +333,62 @@ test('flow drop places existing bots and registers missing ones via the official
   ]
   const after = await state(worker)
   assert.deepEqual(after.layout['bot:新员工'], { x: 360, y: 100 }, '缺失成员按网格落点出现')
+  await worker.deactivate()
+})
+
+test('a dialog that cannot be prefilled is closed with Escape and leaves no intent', async () => {
+  fixture()
+  // 复现"窗口开出来了但值写不进去"（控件被占用/模式不支持）：必须自己收掉窗口，
+  // 且不能给用户留一个名字都填不进去的空窗口，也不能留待创建意图。
+  const calls: string[][] = []
+  let stage: 'closed' | 'menu' | 'dialog' = 'closed'
+  main.testHooks.deps.run = async <T>(args: string[]): Promise<CliResult<T>> => {
+    calls.push(args)
+    if (args[1] === 'get-app-state') {
+      const lines = ['0 window Orca']
+      if (stage === 'closed') lines.push('41 按钮 新建 bot、群聊或文件夹, Secondary Actions: Expand')
+      if (stage === 'menu') lines.push('37 菜单项 新建 bot')
+      if (stage === 'dialog') lines.push('37 对话框 新建 bot', '41 编辑 名称, Secondary Actions: SetValue', '53 按钮 创建')
+      return { ok: true, result: { snapshot: { treeText: lines.join('\n') } } as T }
+    }
+    if (args[1] === 'perform-secondary-action') stage = 'menu'
+    else if (args[1] === 'click') stage = 'dialog'
+    else if (args[1] === 'set-value') return { ok: false, code: 'setvalue_refused', message: 'mock: 值写不进去' } as { ok: false; code: string; message: string } & CliResult<T>
+    return { ok: true, result: {} as T }
+  }
+  main.testHooks.deps.botList = async () => [{ id: 'b1', name: '审查员', agent: 'claude' }]
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  const created = await worker.request('node.create', { kind: 'bot', name: '新员工', purpose: '做测试' })
+  assert.equal(created.ok, false)
+  assert.ok(String(created.reason).includes('名称预填失败'), `要说清卡在哪一步：${created.reason}`)
+  assert.ok(calls.some((a) => a[1] === 'press-key' && a[a.indexOf('--key') + 1] === 'Escape'), '窗口开成了却填不进值，必须按 Escape 收掉')
+  assert.equal(calls.some((a) => a.includes('--restore-window')), false, '收场也不许抢前台')
+  const st = await state(worker)
+  assert.ok(!st.snapshot.nodes.some((n) => n.id === 'bot:新员工'), '没成功就不该留待创建意图')
+  await worker.deactivate()
+})
+
+test('a chain that never reached the dialog presses no keys', async () => {
+  fixture()
+  // ＋ 展开了但菜单没出来（被别的窗口打断）：这时候屏幕上没有官方对话框，按 Escape
+  // 会落到主窗口——画布整页模式的 Esc 是退出全屏，绝不能凭空按下去。
+  const calls: string[][] = []
+  main.testHooks.deps.run = async <T>(args: string[]): Promise<CliResult<T>> => {
+    calls.push(args)
+    if (args[1] === 'get-app-state') return { ok: true, result: { snapshot: { treeText: '0 window Orca\n41 按钮 新建 bot、群聊或文件夹, Secondary Actions: Expand' } } as T }
+    if (args[1] === 'perform-secondary-action') return { ok: true, result: {} as T }
+    return { ok: true, result: {} as T }
+  }
+  main.testHooks.deps.botList = async () => [{ id: 'b1', name: '审查员', agent: 'claude' }]
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  const created = await worker.request('node.create', { kind: 'bot', name: '新员工', purpose: '做测试' })
+  assert.equal(created.ok, false)
+  assert.ok(String(created.reason).includes('菜单'), `要说清卡在哪一步：${created.reason}`)
+  assert.equal(calls.some((a) => a[1] === 'press-key'), false, '窗口没开就不许按 Escape（会退掉画布全屏）')
+  const st = await state(worker)
+  assert.ok(!st.snapshot.nodes.some((n) => n.id === 'bot:新员工'), '没开成窗口就不该留待创建意图')
   await worker.deactivate()
 })
 

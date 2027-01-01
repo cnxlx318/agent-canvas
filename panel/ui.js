@@ -1758,9 +1758,7 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
       <label>${esc(view.t('fPath'))}</label>
       <input id="fPath" placeholder="C:\\repos\\my-app" />
     </div>
-    <div id="authRow"><label>${esc(view.t('fAuth'))}</label>
-    <select id="fAuth"><option>${esc(view.t('authDefault'))}</option></select></div>
-    <p style="color:var(--orca-muted-foreground);font-size:12px">${esc(view.t('createdHint'))}</p>
+    <p id="botHint" style="color:var(--orca-muted-foreground);font-size:12px" hidden>${esc(view.t('botFormHint'))}</p>
     <div class="modal-actions">
       <button class="ghost" id="fCancel">${esc(view.t('cancel'))}</button>
       <button class="primary" id="fOk">${esc(view.t('create'))}</button>
@@ -1779,7 +1777,7 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
     agent: card.querySelector('#rowAgent'),
     project: card.querySelector('#projRow'),
     path: card.querySelector('#pathRow'),
-    auth: card.querySelector('#authRow'),
+    botHint: card.querySelector('#botHint'),
     botPick: card.querySelector('#rowBotPick'),
     botSeg: card.querySelector('#botPickSeg'),
   }
@@ -1814,9 +1812,13 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
     rows.botSeg.hidden = !isBot
     rows.botPick.hidden = !isBot || botSource !== 'existing'
     rows.name.hidden = rows.purpose.hidden = kind === 'project' || (isBot && botSource === 'existing')
-    rows.host.hidden = rows.agent.hidden = rows.auth.hidden = kind === 'project' || (isBot && botSource === 'existing')
+    // 建 Bot 的机器/智能体不归画布管：官方「新建 bot」窗口里就有这两项，而画布只预填
+    // 名称+职责，所以 Bot 分支把两行收起来，不让用户填一遍再被窗口覆盖（权责分离）；
+    // Git 任务仍要在这里选（它走 orca worktree create --host/--agent，没有官方窗口兜底）。
+    rows.host.hidden = rows.agent.hidden = kind !== 'worktree'
     rows.project.hidden = kind !== 'worktree'
     rows.path.hidden = kind !== 'project'
+    rows.botHint.hidden = !(isBot && botSource === 'new')
   }
   seg.forEach((b) => b.addEventListener('click', () => {
     // 群聊：CLI/插件都没有建群权限，但画布自己有群聊大框——点了就地建框，不再只是弹提示。
@@ -1890,14 +1892,12 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
       toast(view.lang === 'zh' ? '名称与职责都要填写' : 'name and duty are both required', true)
       return
     }
-    const input = {
-      kind,
-      name,
-      purpose,
-      agent: card.querySelector('#fAgent').value || undefined,
-      hostId: card.querySelector('#fHost').value || undefined,
-      x: positions.x,
-      y: positions.y,
+    // 机器/智能体只对 Git 任务有意义（orca worktree create --host/--agent）；Bot 的这两项
+    // 归官方「新建 bot」窗口，表单里已经没有这两个控件了。
+    const input = { kind, name, purpose, x: positions.x, y: positions.y }
+    if (kind === 'worktree') {
+      input.agent = card.querySelector('#fAgent').value || undefined
+      input.hostId = card.querySelector('#fHost').value || undefined
     }
     if (kind === 'worktree' && prefill?.projectName) {
       // A 项目框 opens the create form already pointed at its own project（框里建任务）.

@@ -80,8 +80,11 @@ declare module 'orca' {
     /**
      * Create a task instance from the canvas. Bot creation goes through Orca's own official
      * dialog: the worker opens the "新建 bot" window (accessibility automation — the host has
-     * no bot-creation API at all) with name/identity prefilled, and the person presses
-     * 创建 there. Once the bot shows up in Orca's list the canvas binds it at the drop point.
+     * no bot-creation API at all) with name/duty prefilled, and the person presses 创建 there.
+     * The whole chain runs in the background — UIA invoke/SetValue only, never the flags that
+     * bring Orca forward or type into its focus, so the person's mouse and keyboard stay free.
+     * The machine and the agent are deliberately not asked here; the official window owns them.
+     * Once the bot shows up in Orca's list the canvas binds it at the drop point.
      * A git worktree is created directly.
      */
     'node.create': {
@@ -99,7 +102,7 @@ declare module 'orca' {
          *  bot 出现时自动改挂到真节点。 */
         from?: string
       }
-      /** openedDialog=true：官方「新建 bot」窗口已拉起并预填，等人亲手点「创建」。 */
+      /** openedDialog=true：官方「新建 bot」窗口已在后台拉起并预填，等人亲手点「创建」。 */
       output: { ok: boolean; reason?: string; worktreeId?: string; openedDialog?: boolean }
     }
     /** 绑定目录：Orca 侧的 Bot 与会话（按 workspace 归并），每条带 bound（已绑定=在画布上）。

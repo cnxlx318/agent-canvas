@@ -69,7 +69,7 @@ panel/               零构建的原生 ES 模块面板（state/render/ui/app + 
 
 | # | 需求 | 实现位置 |
 | --- | --- | --- |
-| 8 | 画布内创建 Bot | 空白处右键/`N`：表单字段与 Orca 创建流一致（名称、职责、机器、Agent、模板）；Git 任务直接 `orca worktree create`；Bot 由 worker **自动拉起 Orca 官方「新建 bot」窗口并预填名称/身份**（宿主没有任何建 Bot 接口，官方窗口是唯一创建入口），你在窗口里亲手点「创建」后，Bot 自动出现在画布落点上；"项目"分段走 `orca repo add --path` 直接登记现有目录；"群聊"分段只做提示——Orca 拒绝任何非桌面端入口建群 |
+| 8 | 画布内创建 Bot | 空白处右键/`N`：Git 任务直接 `orca worktree create`（选项目/机器/Agent）；**建 Bot 只填名称与一句话职责**——worker 在后台把 Orca 官方「新建 bot」窗口拉出来并预填这两项（宿主没有任何建 Bot 接口，官方窗口是唯一创建入口；全程不抢焦点、不动鼠标，见「已知限制」），机器/智能体和最后的「创建」都归官方窗口，你点完创建 Bot 自动出现在画布落点上；"项目"分段走 `orca repo add --path` 直接登记现有目录；"群聊"分段只做提示——Orca 拒绝任何非桌面端入口建群 |
 | 9 | 模板拖入即用 | 模板面板（内置 + 自定义），拖到画布批量生成节点并自动带出执行步骤清单（可勾选，进度持久化）；流程模板缺失的成员走官方窗口逐个确认 |
 | 10 | 职责/记忆可编辑 + diff + 撤销 | 抽屉内编辑 `SOUL.md` / `MEMORY.md`，保存前显示逐行 diff，写入走 `node.bot.file`，画布内编辑（位置/连线/分组）全部可撤销重做 |
 | 11 | 连线可编辑 + 兼容性校验 | 端口拖拽建线、边删除（Delete）；worker 校验：不允许自环、端点缺失、反向重复；**成环拒绝并给出可读原因与替代做法**（doc §6） |
@@ -210,7 +210,7 @@ customize/more/…`），可见性、设置键、点击动作三张表都写死�
 ```bash
 cd <插件目录>
 npx -y -p typescript@5.6 tsc -p .          # 类型检查，应无输出退出 0
-orca plugin test . --json                   # worker 测试：6 pass
+orca plugin test . --json                   # worker 测试：33 pass
 orca plugin validate . --json               # 清单校验：valid true
 orca plugin check . --json                  # 装载检查：errors []
 ```
@@ -238,14 +238,18 @@ orca plugin shot local.agent-canvas --panel canvas --out ./shot.png
 
 ## 已知限制与未实现项
 
-- **Bot 创建必过官方窗口**：宿主没有任何建 Bot 的编程接口——`HostMethods`、`commands.run`
-  白名单、深链、CLI 四条通道逐一实测全无，CLI 原文甚至写着 "A bot can't create a bot"。
-  唯一可编程通道是 Orca 自身的无障碍树自动化（`orca computer`）：worker 点侧边栏 Bots 的 ＋ →
-  菜单项「新建 bot」拉起官方窗口，`set-value` 预填名称、点进身份框再 `type-text` 敲入职责，
-  然后**停手**——「创建」必须由人在官方窗口里亲手按（宿主人工确认，画布绝不代点，也不碰
-  那个会连带触发"关闭窗口？"的关闭钮）。窗口里点创建后 `bot list` 出现该名字，画布兑现
-  预置的落点/绑定/连线/清单，节点出现在你点「新建」的位置。自动化不可用时（无 CLI /
-  侧边栏折叠 / 已开着一个新建窗口）返回可读原因并给出手动入口。
+- **Bot 创建必过官方窗口，但全程在后台**：宿主没有任何建 Bot 的编程接口——`HostMethods`、
+  `commands.run` 白名单、深链、CLI 四条通道逐一实测全无，CLI 原文甚至写着 "A bot can't create a
+  bot"，`bot create --offer` 又硬要 bot 会话身份（`callerSessionId`），插件进程拿不到。唯一通道是
+  Orca 自身的无障碍树自动化（`orca computer`）：worker 展开侧边栏 Bots 的 ＋（控件自带的 Expand
+  辅助动作）→ 点菜单项「新建 bot」→ `set-value` 写名称与职责，然后**停手**——「创建」必须由人在
+  官方窗口里亲手按（画布绝不代点，也不碰那个会连带触发"关闭窗口？"的关闭钮）。
+  **权责：画布只负责"把官方窗口拉出来 + 带上名称与职责"，机器/智能体/创建全归官方窗口**，所以
+  表单里也不再让你重复填机器和 Agent。整条链只用控件的 Invoke/Value 模式，**绝不带
+  `--restore-window`、绝不用 `type-text`**——那两个才会把 Orca 拉到前台并接管鼠标键盘（实测：不带
+  它们时 Orca 在后台甚至窗口在屏幕外都能开窗口、填值，鼠标一下不碰）。窗口里点创建后 `bot list`
+  出现该名字，画布兑现预置的落点/绑定/连线/清单，节点出现在你点「新建」的位置。自动化不可用时
+  （无 CLI / 侧边栏折叠 / 已开着一个新建窗口）返回可读原因并给出手动入口。
 - **门禁→节点映射是启发式**：用门禁问题文本与工作区的任务名/会话名匹配；匹配不到的待办
   仍会完整出现在收件箱（nodeId 为空），只是不能跳转定位。
 - **审批动作走 CLI**：门禁批准/拒绝经 `orca orchestration gate-resolve`，与 Orca 卡片同源；

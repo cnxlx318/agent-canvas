@@ -108,11 +108,23 @@ export const testHooks: { deps: Deps; resetCaches: () => void; waitGuiChain: () 
 let hiddenChrome: string[] = []
 let workerApi: OrcaWorkerApi | null = null
 
-// ---- 官方「新建 bot」窗口的 GUI 自动化 ----
-// 宿主没有建 bot 的编程接口（HostMethods/commands.run 白名单、深链、CLI 全部实查无此口；
-// CLI 原文甚至写明 "A bot can't create a bot"），唯一可编程通道是或卡自身的无障碍树自动化
-// （`orca computer`）。序列实测验证：侧边栏 ＋ → 菜单项 → 官方对话框 → 名称 set-value →
-// 身份 click+type。只预填、绝不代点「创建/关闭」——创建按钮必须留给人亲手按。
+// ---- 官方「新建 bot」窗口：只借控件，不借用户的鼠标键盘 ----
+// 宿主没有建 bot 的编程接口（HostMethods/commands.run 白名单、深链、CLI 全部实查无此口；CLI
+// 原文甚至写明 "A bot can't create a bot"，`--offer` 又硬要 bot 会话身份 callerSessionId，插件
+// 进程拿不到）。唯一通道是或卡自身的无障碍树自动化（`orca computer`）。权责就切在这里：
+// 画布只做「把官方窗口拉出来 + 把名称/职责写进控件」，机器、智能体、以及最后那下「创建」
+// 全部归官方窗口——所以表单里也不再有机器/Agent 两行，用户不必填第二遍。
+//
+// 实测（1.4.x 本机，前台是记事本、Orca 在后台时逐步取证）这条链只用控件自带的模式就够了：
+//   ＋ 钮的 Expand 辅助动作 → 菜单项的 Invoke → 名称/身份的 SetValue，全部 ok:true。
+// 反过来，两个会"接管鼠标键盘"的东西一个都不许用：
+//   · `--restore-window`——Orca 自己的帮助写着"takes over the user's screen"；
+//   · `type-text`——往当前焦点敲字，焦点在用户手里时就是往别处打字。
+// 取证结果：全程 GetCursorPos 读数一次没变（指针不动），不产生任何键盘输入；唯一的可见副作用
+// 是 Orca 窗口被抬到前台（弹出菜单需要窗口可用，UIA 层绕不过去）——那正是用户要的"直接跳出来"，
+// 和 computer use 那种"鼠标自己动起来替你点"是两回事。「创建」永远留给人亲手按；连窗口都开不成
+// 时按 Escape 收场（实测它直接关掉这个对话框，而对话框自己的「关闭」钮会连带触发整窗关闭确认）。
+// 每个动作的响应都自带快照，索引就地可用：整条链 5 次调用 ≈ 6s（实测 2.7+1.0+1.0+0.7+0.8）。
 
 /** 控件标签的多语言候选：优先从 Orca 自带语言包现读（升级也不脱钩），失败退回内置三语。
  *  createMenu=侧边栏 ＋ 钮；menu=菜单里的「新建 bot」项；dialog=对话框标题；
@@ -197,22 +209,20 @@ function guiSession(): string {
   return `cnxl-canvas-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
 
-async function guiTree(sid: string): Promise<string | null> {
-  const r = await testHooks.deps.run<{ snapshot?: { treeText?: string } }>(
-    ['computer', 'get-app-state', '--app', 'Orca', '--session', sid, '--max-elements', '6000', '--no-screenshot', '--json'],
-    30_000
-  )
-  if (!r.ok) return null
+/** 跑一次 `orca computer` 动作。返回失败原因（null=成功）与响应自带的界面快照——实测每个
+ *  动作都回自己的 treeText，索引就地可用，所以顺利路径一次快照都不多取。 */
+async function guiRun(args: string[], timeoutMs = 20_000): Promise<{ err: string | null; tree: string | null }> {
+  const r = await testHooks.deps.run<{ snapshot?: { treeText?: string } }>(args, timeoutMs)
+  if (!r.ok) return { err: r.message || r.code, tree: null }
   const text = r.result?.snapshot?.treeText ?? ''
-  return text.includes('No change detected') ? null : text
+  return { err: null, tree: text && !text.includes('No change detected') ? text : null }
 }
 
+/** 只在"动作响应里没等到目标控件"时兜底轮询（同一 sid，界面没变会命中 "No change"）。 */
 async function guiPollIdx(sid: string, labels: string[], roleWords: string[] | undefined, timeoutMs: number): Promise<number | null> {
   const until = Date.now() + timeoutMs
   for (;;) {
-    // 同一 sid：界面没变会命中 "No change"（返回 null，继续等）；一步点击让界面变了，
-    // 再取就是新树——所以轮询到目标出现即拿到它的当前索引，且该索引就在本次快照里。
-    const tree = await guiTree(sid)
+    const { tree } = await guiRun(['computer', 'get-app-state', '--app', 'Orca', '--session', sid, '--max-elements', '6000', '--no-screenshot'], 30_000)
     if (tree) {
       const idx = guiLineIdx(tree, labels, roleWords)
       if (idx != null) return idx
@@ -222,40 +232,46 @@ async function guiPollIdx(sid: string, labels: string[], roleWords: string[] | u
   }
 }
 
-async function guiClick(sid: string, index: number): Promise<string | null> {
-  const r = await testHooks.deps.run(['computer', 'click', '--app', 'Orca', '--session', sid, '--element-index', String(index), '--restore-window', '--no-screenshot', '--json'], 20_000)
-  return r.ok ? null : r.message || r.code
+/** 关掉已确认开着的官方对话框：实测 Escape 直接关掉它；它的「关闭」按钮反而连带触发整窗
+ *  关闭确认，所以永远不去点。只在"对话框确实在屏幕上"时按——Escape 落到的是应用当前焦点，
+ *  窗口没开时它会落到主窗口（画布整页模式的 Esc＝退出全屏），那是凭空添乱。 */
+async function guiEscape(sid: string): Promise<void> {
+  await guiRun(['computer', 'press-key', '--app', 'Orca', '--session', sid, '--key', 'Escape', '--no-screenshot'])
 }
 
-/** 拉起官方「新建 bot」对话框并预填名称+身份；到此为止——「创建」由用户在窗口里亲手点。
- *  实测教训：这个对话框关不掉（无 Esc 行为，点它的「关闭」触发整窗关闭确认），所以任何
- *  中途失败都只报原因，不做清理动作。 */
+/** 拉起官方「新建 bot」窗口并预填名称+职责，到此为止：机器/智能体/「创建」都归官方窗口。
+ *  只用控件自带的 Expand/Invoke/SetValue 模式，绝不带 `--restore-window`、绝不用 `type-text`
+ *  （见模块顶部取证的两个"绝不"）。顺利路径 5 次调用：取树 → Expand ＋ → 点菜单项 →
+ *  写名称 → 写职责；菜单项索引来自 Expand 的响应快照，两个输入框索引来自点菜单项的响应快照。 */
 async function openOfficialBotDialog(name: string, purpose: string): Promise<{ ok: true } | { ok: false; reason: string }> {
   const L = guiLabelCandidates()
   const fail = (reason: string) => ({ ok: false as const, reason })
   const sid = guiSession()
-  const tree = await guiTree(sid)
-  if (tree == null) return fail('无法读取 Orca 界面（computer 自动化不可用）')
-  if (guiLineIdx(tree, L.dialog, ['对话框', 'dialog']) != null) return fail('Orca 已经开着一个「新建 bot」窗口：先完成或关闭它再试')
-  const plus = guiLineIdx(tree, L.createMenu)
+  const first = await guiRun(['computer', 'get-app-state', '--app', 'Orca', '--session', sid, '--max-elements', '6000', '--no-screenshot'], 30_000)
+  if (first.err || first.tree == null) return fail('无法读取 Orca 界面（computer 自动化不可用）')
+  if (guiLineIdx(first.tree, L.dialog, ['对话框', 'dialog']) != null) return fail('Orca 已经开着一个「新建 bot」窗口：先完成或关闭它再试')
+  const plus = guiLineIdx(first.tree, L.createMenu)
   if (plus == null) return fail('没找到侧边栏 Bots 区的「新建 bot」按钮（侧边栏可能被折叠）')
-  const c1 = await guiClick(sid, plus)
-  if (c1) return fail(`点击「新建 bot」按钮失败：${c1}`)
-  const menu = await guiPollIdx(sid, L.menu, ['菜单项', '菜单', 'menu'], 4000)
+  // ＋ 是 ExpandCollapse 控件：走它自带的 Expand 辅助动作开菜单（实测有效）。
+  const expanded = await guiRun(['computer', 'perform-secondary-action', '--app', 'Orca', '--session', sid, '--element-index', String(plus), '--action', 'Expand', '--no-screenshot'])
+  if (expanded.err) return fail(`展开「新建 bot」菜单失败：${expanded.err}`)
+  const menu = guiLineIdx(expanded.tree ?? '', L.menu, ['菜单项', '菜单', 'menu']) ?? (await guiPollIdx(sid, L.menu, ['菜单项', '菜单', 'menu'], 4000))
   if (menu == null) return fail('「新建 bot」菜单没有弹出（可能被其他窗口打断）')
-  const c2 = await guiClick(sid, menu)
-  if (c2) return fail(`点击「新建 bot」菜单项失败：${c2}`)
-  const nameIdx = await guiPollIdx(sid, L.fieldName, ['编辑', 'edit', 'text'], 6000)
+  const opened = await guiRun(['computer', 'click', '--app', 'Orca', '--session', sid, '--element-index', String(menu), '--no-screenshot'])
+  if (opened.err) return fail(`点击「新建 bot」菜单项失败：${opened.err}`)
+  const nameIdx = guiLineIdx(opened.tree ?? '', L.fieldName, ['编辑', 'edit', 'text']) ?? (await guiPollIdx(sid, L.fieldName, ['编辑', 'edit', 'text'], 6000))
   if (nameIdx == null) return fail('官方「新建 bot」窗口没有出现')
-  const sv = await testHooks.deps.run(['computer', 'set-value', '--app', 'Orca', '--session', sid, '--element-index', String(nameIdx), '--value', name, '--no-screenshot', '--json'], 20_000)
-  if (!sv.ok) return fail(`名称预填失败：${sv.message || sv.code}`)
+  const filled = await guiRun(['computer', 'set-value', '--app', 'Orca', '--session', sid, '--element-index', String(nameIdx), '--value', name, '--no-screenshot'])
+  if (filled.err) {
+    // 到这一步窗口确实在屏幕上：按 Escape 收掉它，别留一个名字都填不进的空窗口给用户。
+    await guiEscape(sid)
+    return fail(`名称预填失败：${filled.err}`)
+  }
   if (purpose) {
-    // 身份是 textarea：set-value 实测无效（ok:false），必须点进去再敲字（真机验证的序列）。
-    const idIdx = await guiPollIdx(sid, L.fieldIdentity, ['编辑', 'edit', 'text'], 4000)
-    if (idIdx != null) {
-      await guiClick(sid, idIdx)
-      await testHooks.deps.run(['computer', 'type-text', '--app', 'Orca', '--session', sid, '--text', purpose, '--no-screenshot', '--json'], 20_000)
-    }
+    // 职责框的索引优先用写名称那次响应的快照，退回首屏快照；写不进去只是少预填一项
+    //（人在窗口里自己写），不值得为此撤掉已开好的窗口。
+    const idIdx = guiLineIdx(filled.tree ?? '', L.fieldIdentity, ['编辑', 'edit', 'text']) ?? guiLineIdx(opened.tree ?? '', L.fieldIdentity, ['编辑', 'edit', 'text'])
+    if (idIdx != null) await guiRun(['computer', 'set-value', '--app', 'Orca', '--session', sid, '--element-index', String(idIdx), '--value', purpose, '--no-screenshot'])
   }
   return { ok: true }
 }
