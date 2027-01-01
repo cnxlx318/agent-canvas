@@ -20,7 +20,7 @@ declare module 'orca' {
     'canvas.routing': { input: { mode: 'pcb' | 'bezier' }; output: { ok: true } }
     /** Remove a node from the canvas view only (task keeps running in Orca). */
     'node.hide': { input: { nodeId: string; hidden: boolean }; output: { ok: boolean; hidden?: string[] } }
-    /** Delete a node for real: offers vanish, worktrees go through Orca's own rm. */
+    /** Delete a node for real: worktrees go through Orca's own rm; bots stay Orca-managed. */
     'node.delete': { input: { nodeId: string }; output: { ok: boolean; reason?: string } }
     /** Save/delete any preset template; builtins are deleted as hidden (restorable), and every
      *  kind takes a mode: 'canvas' drops only the entry, 'full' deletes its bound nodes too. */
@@ -78,9 +78,11 @@ declare module 'orca' {
     /** 群聊框跳转：打开 Orca 自己的任务视图（真群聊在那里管理，框只引导）。 */
     'frame.jump': { input: { id: string }; output: { ok: boolean; reason?: string } }
     /**
-     * Create a task instance from the canvas. Bot creation stays inside Orca's own flow: the
-     * worker posts the create card through `orca bot create --offer`, and Orca creates the bot
-     * only when the person accepts that card. A git worktree is created directly.
+     * Create a task instance from the canvas. Bot creation goes through Orca's own official
+     * dialog: the worker opens the "新建 bot" window (accessibility automation — the host has
+     * no bot-creation API at all) with name/identity prefilled, and the person presses
+     * 创建 there. Once the bot shows up in Orca's list the canvas binds it at the drop point.
+     * A git worktree is created directly.
      */
     'node.create': {
       input: {
@@ -93,11 +95,12 @@ declare module 'orca' {
         template?: string
         x?: number
         y?: number
+        /** 拖线落空白→就地新建：源节点 id；worker 把连线先挂到待创建意图上，
+         *  bot 出现时自动改挂到真节点。 */
+        from?: string
       }
-      /** sending=true：占位卡已上画布、卡片正借现有 Bot 的会话后台代发（宿主只认 Bot
-       *  会话发的创建卡片，整链 ~2-10s 不挡点击）；发出/失败由 canvas.offerSent /
-       *  canvas.error 推送收尾，占位「去确认」跳转。 */
-      output: { ok: boolean; reason?: string; worktreeId?: string; pendingCard?: boolean; key?: string; sending?: boolean }
+      /** openedDialog=true：官方「新建 bot」窗口已拉起并预填，等人亲手点「创建」。 */
+      output: { ok: boolean; reason?: string; worktreeId?: string; openedDialog?: boolean }
     }
     /** 绑定目录：Orca 侧的 Bot 与会话（按 workspace 归并），每条带 bound（已绑定=在画布上）。
      *  绑定模型：画布创建的自动绑定；Orca 侧创建的默认不上画布，须 node.bind 接入。 */
@@ -150,8 +153,6 @@ declare module 'orca' {
       input: { bot: string; file: 'SOUL' | 'MEMORY'; text?: string }
       output: { ok: boolean; text?: string; reason?: string }
     }
-    /** Tick a pending create card's execution steps (doc P1-9 checklist). */
-    'offer.steps': { input: { key: string; done: number[] }; output: { ok: boolean } }
     /** Models a provider offers for an agent, for the panel's model picker. An agent without a
      *  model dimension answers { ok, models: [] } instead of an error, so the picker keeps
      *  showing the agent. */
@@ -168,16 +169,19 @@ declare module 'orca' {
       input: { name: string; members: FlowMember[]; edges: { from: number; to: number }[] }
       output: { ok: boolean; id?: string; reason?: string }
     }
-    /** Drop a flow template: one create card per member, laid out around the drop point.
-     *  sending=true：占位已落画布，各成员的卡片在后台逐张代发（完成推送 canvas.offerSent）。 */
-    'flow.drop': { input: { id: string; x: number; y: number }; output: { ok: boolean; created: number; reason?: string; sending?: boolean } }
+    /** Drop a flow template: existing bots land on the grid; missing ones go through the
+     *  official "新建 bot" dialog — only the first missing member's dialog opens (one
+     *  human-confirmed window at a time), the rest are registered as pending and appear on
+     *  the canvas as the person creates them. */
+    'flow.drop': {
+      input: { id: string; x: number; y: number }
+      output: { ok: boolean; created: number; reason?: string; openedDialog?: boolean; missing?: string[] }
+    }
   }
 
   interface PluginPanelEvents {
     /** Pushed after every live change: agents, worktrees, hosts, automations, gates. */
     'canvas.changed': CanvasStatePayload
-    /** 后台代发把创建卡片送出去了：chatOpened=已自动跳到放卡片的 Bot 会话。 */
-    'canvas.offerSent': { name: string; bot: string; chatOpened: boolean }
     /** A CLI action failed; the panel shows the reason rather than guessing. */
     'canvas.error': { action: string; reason: string }
   }

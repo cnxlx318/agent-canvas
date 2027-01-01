@@ -20,6 +20,7 @@ declare module 'node:child_process' {
 declare module 'node:fs' {
   export function existsSync(path: string): boolean
   export function mkdtempSync(prefix: string): string
+  export function readdirSync(path: string): string[]
   export function readFileSync(path: string | URL, encoding: 'utf8'): string
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void
 }
@@ -69,7 +70,12 @@ declare var process: {
   env: Record<string, string | undefined>
 }
 
-declare function setInterval(handler: () => void, ms: number): { unref?: () => void }
+/** 插件运行时给定时器句柄的唯一形状（unref 可选：不拖住宿主事件循环）。 */
+interface CanvasInterval {
+  unref?: () => void
+}
+declare function setInterval(handler: () => void, ms: number): CanvasInterval
+declare function clearInterval(handle: CanvasInterval | null): void
 
 interface PromiseConstructor {
   withResolvers<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (reason?: unknown) => void }

@@ -1226,7 +1226,7 @@ canvas.addEventListener('pointerup', async (event) => {
       persistFrames()
     } else if (drag.plain && sel.nodes.size === 1) {
       // 单击（没拖动）= 会话框优先（用户要求：点节点弹会话，不是详情面板）：
-      // 可对话节点聚焦节点下的输入条；占位卡/无工作区 Bot 用 toast 说清为什么还不能聊。
+      // 可对话节点聚焦节点下的输入条；无工作区的 Bot 用 toast 说清为什么还不能聊。
       window.dispatchEvent(new CustomEvent('canvas:nodeclick', { detail: [...sel.nodes][0] }))
     }
     window.dispatchEvent(new Event('selection:changed'))

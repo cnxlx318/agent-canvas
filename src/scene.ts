@@ -251,9 +251,9 @@ export function buildScene(input: SceneInput): Snapshot {
     }
   }
 
-  // 7. Custom edges ride along here; the worker prunes ones whose ends no longer exist AFTER
-  //    it has added the pending-offer placeholder nodes (an edge drawn to a pending card would
-  //    otherwise vanish here — the scene cannot know those ids yet). Cycles stay refused on add.
+  // 7. Custom edges ride along here; the worker prunes ones whose ends no longer exist after
+  //    the scene is built (a node the person deleted takes its edges with it). Cycles stay
+  //    refused on add.
   for (const e of input.customEdges) {
     if (e.from !== e.to) edges.push({ ...e, builtin: false })
   }

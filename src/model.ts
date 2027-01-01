@@ -15,7 +15,7 @@ export type CanvasTodo = {
 }
 
 export type CanvasNode = {
-  id: string // worktreeId, "bot:<name>", or "offer:<key>" for a pending create card
+  id: string // worktreeId or "bot:<name>"
   name: string
   /** The template this node was created from, when it came from one. Template boards filter
    *  their nodes by this, so each template shows only what it made. */
@@ -48,7 +48,7 @@ export type CanvasNode = {
   note?: string
   /** The bot's Orca avatar field (`mascot:<KEY>`), read from ~/.orca/bots/<name>/bot.json. */
   avatar?: string | null
-  source: 'worktree' | 'bot' | 'offer'
+  source: 'worktree' | 'bot'
 }
 
 export type EdgeKind = 'orchestration' | 'manual'
@@ -119,11 +119,10 @@ export type CanvasTemplate = {
   flowEdges?: { from: number; to: number }[] // indices into members
 }
 
-/** 代发建卡收单后的"待复核"凭据：慢死会话的 error 晚 30 秒+ 才落账（真机实测），
- *  同步窗口分辨不了"排队"与"慢死"——收单时记下它，后台定期用 wait 回执复查定性。 */
-export type ProxyCheck = { bot: string; sid: string; rid: string | null; marker: string; at: number }
-
-export type OfferRow = {
+/** 画布发起的 Bot 创建意图：官方「新建 bot」窗口由 worker 自动打开并预填（宿主只让
+ *  官方 UI 建 bot），窗口里点了「创建」真 bot 出现后，这条意图消失、绑定/布局/清单
+ *  跟着迁移到真节点上。 */
+export type PendingBot = {
   key: string
   name: string
   purpose: string
@@ -131,13 +130,6 @@ export type OfferRow = {
   template?: string | null
   steps?: StepItem[]
   createdAt: number
-  accepted?: boolean
-  /** 借 Bot 会话代发且尚未复核出结果时挂在这里；复核判坏=撤占位，判好=清空。 */
-  proxyCheck?: ProxyCheck | null
-  /** 占位已上画布、代发链还在后台跑（send→wait→转写核验 ~8s）；完成/失败由后台收尾改写。 */
-  sending?: boolean
-  /** 代发落点（哪只 Bot 的哪个会话）：占位「去确认」直达，不用扫各 Bot 找 marker。 */
-  via?: { bot: string; sid: string } | null
 }
 
 export type AuditEntry = { at: number; action: string; detail: string }

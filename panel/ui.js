@@ -322,13 +322,13 @@ async function duplicateTemplate(template) {
   } else if (answer?.reason) toast(String(answer.reason), true)
 }
 
-/** 放到画布中央：当前画布直接出创建卡/流程节点，不切模板画布。 */
+/** 放到画布中央：当前画布直接出节点/流程放下，不切模板画布。 */
 async function placeTemplateCenter(template) {
   const rect = $('view').getBoundingClientRect()
   const at = { x: (rect.width / 2 - cam.x) / cam.scale - 104, y: (rect.height / 2 - cam.y) / cam.scale - 48 }
   if (template.members) {
     const answer = await ask('flow.drop', { id: template.id, x: at.x, y: at.y })
-    if (answer?.ok) toast(`${answer.created}${view.lang === 'zh' ? ' 张卡片' : ' cards'}${answer.sending ? ' — ' + view.t('createdSending') : ''}`)
+    if (answer?.ok) toast(view.t('flowDropped', answer.created) + (answer.missing?.length ? view.t('flowPending', answer.missing.length) : ''))
     else if (answer?.reason) toast(String(answer.reason), true)
     return
   }
@@ -407,7 +407,7 @@ export function renderGroups() {
       const rect = document.getElementById('view').getBoundingClientRect()
       const w = { x: (-cam.x + rect.width / 2) / cam.scale, y: (-cam.y + rect.height / 2) / cam.scale }
       const answer = await ask('flow.drop', { id: group.id, x: w.x - 260, y: w.y - 120 })
-      if (answer?.ok) toast(`${answer.created}${view.lang === 'zh' ? ' 张卡片' : ' cards'}${answer.sending ? ' — ' + view.t('createdSending') : ''}`)
+      if (answer?.ok) toast(view.t('flowDropped', answer.created) + (answer.missing?.length ? view.t('flowPending', answer.missing.length) : ''))
       else if (answer?.reason) toast(String(answer.reason), true)
     })
     const del = document.createElement('button')
@@ -536,30 +536,6 @@ export function openDrawer(nodeId) {
     more.append(sect)
   }
 
-  // steps checklist for pending create cards (doc P1-9)
-  if (node.source === 'offer') {
-    const sect = document.createElement('div')
-    sect.className = 'sect'
-    sect.innerHTML = `<h4>${esc(view.t('steps'))}</h4><p style="color:var(--orca-muted-foreground)">${esc(view.t('createdHint'))}</p>`
-    const offer = live.offerSteps?.[node.id]
-    if (offer?.length) {
-      const list = document.createElement('ul')
-      list.className = 'checklist'
-      offer.forEach((step, index) => {
-        const li = document.createElement('li')
-        li.innerHTML = `<label><input type="checkbox" ${step.done ? 'checked' : ''}/> <span>${esc(step.text)}</span></label>`
-        li.querySelector('input').addEventListener('change', async (e) => {
-          const done = [...list.querySelectorAll('input')].map((i2) => i2.checked)
-          const key = node.id.slice(6)
-          await ask('offer.steps', { key, done: done.map((d, i2) => (d ? i2 : -1)).filter((i2) => i2 >= 0) })
-        })
-        list.append(li)
-      })
-      sect.append(list)
-    }
-    more.append(sect)
-  }
-
   // 节点内容（需求 4/5）：编辑后写回，展开时居中显示在节点上。
   {
     const sect = document.createElement('div')
@@ -589,8 +565,7 @@ export function openDrawer(nodeId) {
   }
 
   // 执行清单（需求 4，选择 C）：勾选数就是进度条，全部勾完 100%。
-  // 创建卡片已有自己的清单编辑（offer.steps），不再重复一份。
-  if (node.source !== 'offer') {
+  {
     const sect = document.createElement('div')
     sect.className = 'sect'
     sect.innerHTML = `<h4>${esc(view.t('stepsEdit'))}</h4><p style="color:var(--orca-muted-foreground)">${esc(view.t('stepsEditHint'))}</p>`
@@ -1938,6 +1913,10 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
       }
     }
     if (template && !template.members) input.template = template.id
+    // 拖线落空白→就地新建：源节点随请求交给 worker。Git 任务建成后 worker 直接返回
+    // worktreeId；Bot 走官方窗口（此刻还没实体），worker 把连线先挂到待创建意图上，
+    // 窗口里点了创建、bot 出现时自动改挂到真节点。
+    if (linkFrom) input.from = linkFrom
     const ok = card.querySelector('#fOk')
     ok.disabled = true
     ok.textContent = '…'
@@ -1946,23 +1925,11 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
     ok.textContent = view.t('create')
     if (answer?.ok) {
       close()
-      // 秒回：sending=卡片在后台代发（canvas.offerSent 推送时再报确认会话），
-      // 不再把整条代发链 (~2-10s) 挡在按钮上。
-      toast(
-        answer.sending
-          ? view.t('createdSending')
-          : answer.pendingCard
-            ? `${view.t('created')} — ${view.t('createdHint')}`
-            : view.t('wtCreated')
-      )
-      // 拖线落空白→就地新建：刷新让新节点先出现在画布上，再从源节点接一条线过去。
-      // 占位卡节点 id = offer:<key>，Git 任务节点 id = worktreeId（worker.node.create 返回）。
-      if (linkFrom) {
-        const nid = answer.worktreeId ?? (answer.key ? `offer:${answer.key}` : null)
-        if (nid && nid !== linkFrom) {
-          await window.__canvasRefresh?.()
-          await addEdge(linkFrom, nid)
-        }
+      toast(answer.openedDialog ? `${view.t('created')} — ${view.t('createdHint')}` : view.t('wtCreated'))
+      // Git 任务：刷新让新节点先出现，再从源节点接一条线过去。
+      if (linkFrom && answer.worktreeId && answer.worktreeId !== linkFrom) {
+        await window.__canvasRefresh?.()
+        await addEdge(linkFrom, answer.worktreeId)
       }
     } else if (answer?.reason) {
       toast(String(answer.reason), true)

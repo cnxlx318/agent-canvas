@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "agent-canvas",
   "name": "无限画布",
-  "version": "0.1.87",
+  "version": "0.1.88",
   "description": "节点式无限画布：Bot 任务的创建、依赖编排、运行状态观察与待办就地处理，支持全屏。",
   "author": {
     "name": "cnxlx318"

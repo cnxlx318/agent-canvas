@@ -1,15 +1,15 @@
 // The plugin worker: aggregates live Orca data into the canvas scene and runs every canvas
 // action through Orca's own CLI/host surfaces (doc §5: the canvas is a window, not a ledger).
 // The panel asks through orca.panels.handle; events push a rebuilt scene with canvas.changed.
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { orcaCli, type CliResult } from './cli.ts'
 import { buildScene, createsCycle, type AutomationRow, type BotRow, type GateRow, type HostRow, type PsWorktree } from './scene.ts'
-import type { AuditEntry, CanvasEdge, CanvasFrame, CanvasGroup, CanvasNode, CanvasStatePayload, CanvasTemplate, ChatEntry, CreateMeta, FlowMember, LayoutMap, NodeView, OfferRow, ProxyCheck, SessionUsage, Snapshot, StepItem, UserTemplate } from './model.ts'
+import type { AuditEntry, CanvasEdge, CanvasFrame, CanvasGroup, CanvasNode, CanvasStatePayload, CanvasTemplate, ChatEntry, CreateMeta, FlowMember, LayoutMap, NodeView, PendingBot, SessionUsage, Snapshot, StepItem, UserTemplate } from './model.ts'
 import { STATE_META } from './states.ts'
 
 // ---- storage keys ----
@@ -23,11 +23,12 @@ const K_AVATARS = 'botAvatars'
 const K_LAYOUT = 'layout'
 const K_EDGES = 'edges'
 const K_GROUPS = 'groups'
-const K_OFFERS = 'offers'
-/** 代发建卡失败的 Bot 拉黑表（全局键：坏会话是 Orca 侧事实）：bot 名 → { reason, until }。 */
-const K_PROXY_FAIL = 'proxyFailures'
-/** 最近一次验证健康的代发 Bot（模块级，~10 分钟内免重复探活；流程整组放下只探第一只）。 */
-let lastGoodProxy: { name: string; at: number } | null = null
+/** 画布发起的 Bot 创建意图（按板存）：官方「新建 bot」窗口由 worker 自动打开并预填，
+ *  用户在窗口里亲手点「创建」（宿主规定）；真 bot 出现后意图消失、绑定/布局跟着迁移。 */
+const K_PENDING = 'pendingBots'
+/** 意图有效期：30 分钟没创建=用户放弃了（关掉窗口），连同预置一起忘掉（旧代发时代
+ *  对死卡也是 30 分钟放弃跟踪）；期间同名 bot 出现（含用户稍后手动建）仍按落点上画布。 */
+const PENDING_TTL_MS = 30 * 60_000
 /** `orca agent installed` 的短缓存（一次 CLI ~530ms；装卸 Agent 是低频事件）。 */
 let agentsCache: { at: number; ids: string[] } | null = null
 /** bot 名 → 头像字段（`mascot:<KEY>`）：syncBotAvatars 扫 ~/.orca/bots 维护的内存映射，
@@ -35,308 +36,6 @@ let agentsCache: { at: number; ids: string[] } | null = null
  *  而 bot.json 的目录名可能 ≠ bot.name，按名拼路径会扑空）。 */
 let botAvatarMap: Record<string, string> = {}
 let botAvatarJson = ''
-/** 同步核验（wait+转写窗口）的定性结果。慢死是同步窗口分辨不了的（实测 error 晚
- *  30 秒+ 才落账、且 error 前先落一条 401 文本的 message——"已开跑"也是假信号）：
- *  这类一律回 check（待复核占位），由后台 proxyRecheckPass 用 wait 回执定性。
- *  sid=代发落点的会话（建卡瞬间秒开用）；check=复核凭据（健康收单时为 null）。 */
-type ProxyVerdict = { ok: true; bot: string; sid: string; check: ProxyCheck | null } | { ok: false; reason: string }
-
-/** 后台代发队列：占位卡先上画布（点击秒回），投递+核验整条链（实测 ~2-10s）在后台
- *  跑完再回写。串行执行：拉黑表/健康缓存免竞态，Bot 会话也按序接单。
- *  测试用 testHooks.proxyIdle 等队列清空；proxyBusy 供复核区分"排队中"与"已中断"。 */
-let proxyChain: Promise<void> = Promise.resolve()
-let proxyPending = 0
-function queueProxy(fn: () => Promise<void>): void {
-  proxyPending++
-  proxyChain = proxyChain.then(async () => {
-    try {
-      await fn()
-    } catch (error) {
-      workerApi?.log(`[建卡代发] 后台链路异常：${errorMessage(error)}`)
-    } finally {
-      proxyPending--
-    }
-  })
-}
-async function proxyIdle(): Promise<void> {
-  while (proxyPending > 0) await proxyChain
-}
-
-/** 拉黑表（坏会话是 Orca 侧事实，与画布无关，存全局键）：bot 名 → { reason, until }。 */
-async function loadBlacklist(orca: OrcaWorkerApi): Promise<Record<string, { reason: string; until: number }>> {
-  const blRaw = (await orca.storage.get(K_PROXY_FAIL)) as Record<string, { reason?: string; until?: number }> | undefined
-  const out: Record<string, { reason: string; until: number }> = {}
-  const now = Date.now()
-  for (const [name, v] of Object.entries(blRaw ?? {})) if (typeof v?.until === 'number' && v.until > now) out[name] = { reason: String(v.reason ?? ''), until: v.until }
-  return out
-}
-async function addBlacklist(orca: OrcaWorkerApi, blacklist: Record<string, { reason: string; until: number }>, name: string, reason: string): Promise<void> {
-  blacklist[name] = { reason, until: Date.now() + 6 * 3600_000 }
-  await orca.storage.set(K_PROXY_FAIL, jsonSafe(blacklist))
-}
-async function proxyOfferViaBot(
-  orca: OrcaWorkerApi,
-  botName: string,
-  botPurpose: string,
-  agent?: string,
-  template?: string,
-  offerKey?: string
-): Promise<ProxyVerdict> {
-  // 测试 mock 的假 orca 对象可能没有 log；真 workerApi 一定有——尽力而为。
-  const log = (m: string) => {
-    try {
-      orca.log(`[建卡代发] ${m}`)
-    } catch {
-      /* ignore */
-    }
-  }
-  const bots = await testHooks.deps.botList()
-  if (!bots || bots.length === 0) return { ok: false, reason: '本机还没有任何 Bot：创建卡片需借现有 Bot 的会话代发起。请先在 Orca 里建一只 Bot' }
-  const blacklist = await loadBlacklist(orca)
-  const quote = (s: string) => `"${s.replace(/["\\`$]/g, '')}"`
-  const cmd = ['orca bot create --offer --name', quote(botName), '--purpose', quote(botPurpose)]
-  if (template) cmd.push('--template', template)
-  else if (agent) cmd.push('--agent', agent)
-  // marker 带 offer key：占位卡的「去确认」靠它在 Bot 首页会话里找回代发落点。
-  const marker = `【无限画布建卡请求 ${offerKey ?? Date.now().toString(36)}】`
-  const text = `${marker} 请在本会话中原样执行下面这条命令（不要改动任何参数），它会向主人发出新 Bot「${botName}」的创建卡片；执行完只回复一行说明卡片是否已发出。\n${cmd.join(' ')}`
-  const findHome = async (name: string): Promise<string | null> => {
-    const chats = await testHooks.deps.run<{ chats?: { id?: string; title?: string }[] }>(['bot', 'chats', '--bot', name], 10_000)
-    if (!chats.ok) return null
-    const home = (chats.result.chats ?? []).find((c) => c.title === 'Home') ?? (chats.result.chats ?? [])[0]
-    return home?.id ?? null
-  }
-  let lastReason = ''
-  // 先试 ~10 分钟内刚验证成功的 Bot（缓存的也可能是慢死后知的，主循环统一核验）。
-  const order = [...bots]
-  if (lastGoodProxy && Date.now() - lastGoodProxy.at < 10 * 60_000 && !blacklist[lastGoodProxy.name]) {
-    const i = order.findIndex((b) => b.name === lastGoodProxy!.name && !b.paused)
-    if (i > 0) order.unshift(order.splice(i, 1)[0])
-    else if (i < 0) lastGoodProxy = null
-  }
-  for (const b of order) {
-    if (b.paused) continue
-    if (blacklist[b.name]) {
-      lastReason = `「${b.name}」近期代发失败（${blacklist[b.name].reason}），暂跳过`
-      continue
-    }
-    const sid = await findHome(b.name)
-    if (!sid) {
-      lastReason = `「${b.name}」没有可用会话`
-      continue
-    }
-    const send = await testHooks.deps.run<{ receipt?: { requestId?: string } }>(['agent', 'send', sid, text], 15_000)
-    if (!send.ok) {
-      lastReason = `投给「${b.name}」失败：${send.message || send.code}`
-      log(`send 失败 bot=${b.name} sid=${sid}: ${send.message || send.code}`)
-      continue
-    }
-    const rid = send.result?.receipt?.requestId ?? null
-    // 同步定性：坏会话 wait 秒回 done/failure（真机实测）→ 拉黑换下一只；
-    // done/success → 真收单；其余（timed_out/排队）→ 交给延迟复核，不在这里赌。
-    let dead: string | null = null
-    if (rid) {
-      const wait = await testHooks.deps.run<{ status?: string; outcome?: string }>(['agent', 'wait', rid, '--timeout', '5'], 9_000)
-      if (wait.ok && wait.result.status === 'done') {
-        if (wait.result.outcome === 'failure') dead = '整轮失败（会话模型可能已失效）'
-        else {
-          lastGoodProxy = { name: b.name, at: Date.now() }
-          log(`代发收单成功 bot=${b.name} sid=${sid}（wait 确认）`)
-          return { ok: true, bot: b.name, sid, check: null }
-        }
-      }
-    }
-    if (!dead) {
-      // 短轮询转写只为快速抓早到的 error；assistant/tool 出现不等于健康（实测 401
-      // 文本先以 message 落账、error 晚 30 秒才落），一律交给复核收尾。
-      for (let round = 0; round < 3; round++) {
-        const nap = Promise.withResolvers<void>()
-        setTimeout(nap.resolve, 1500)
-        await nap.promise
-        const read = await testHooks.deps.run<{ entries?: { kind?: string; text?: string }[] }>(['agent', 'read', sid, '--limit', '5'], 10_000)
-        if (!read.ok) break
-        const entries = read.result.entries ?? []
-        let mi = -1
-        for (let i = entries.length - 1; i >= 0; i--) if ((entries[i].text ?? '').includes(marker)) { mi = i; break }
-        if (mi < 0) continue
-        const err = entries.slice(mi + 1).find((e) => e.kind === 'error')
-        if (err) {
-          dead = (err.text ?? '会话执行失败').slice(0, 140)
-          break
-        }
-        if (entries.slice(mi + 1).some((e) => e.kind === 'tool' || e.kind === 'message')) break
-      }
-    }
-    if (dead) {
-      await addBlacklist(orca, blacklist, b.name, dead)
-      if (lastGoodProxy?.name === b.name) lastGoodProxy = null
-      lastReason = `「${b.name}」的会话执行失败：${dead}`
-      log(`转写核验失败，拉黑 6h bot=${b.name} sid=${sid}: ${dead}`)
-      continue
-    }
-    log(`代发收单待复核 bot=${b.name} sid=${sid}${rid ? ` rid=${rid}` : ''}`)
-    return { ok: true, bot: b.name, sid, check: { bot: b.name, sid, rid, marker, at: Date.now() } }
-  }
-  return { ok: false, reason: `没有可用的 Bot 会话来代发创建卡片${lastReason ? `（${lastReason}）` : ''}` }
-}
-
-/** board → 其 offers 的存储键（主画布=旧平铺键，模板板=带前缀键）。 */
-function offersKey(boardId: string): string {
-  return boardId === MAIN_BOARD_ID ? K_OFFERS : `${boardId}:${K_OFFERS}`
-}
-/** 同一规则的其他按键：后台代发完成/失败时要回写"创建那一刻所在板"的数据，
- *  而那时 store.boardId 可能已经切走，不能用 k()。 */
-function boardKey(boardId: string, base: string): string {
-  return boardId === MAIN_BOARD_ID ? base : `${boardId}:${base}`
-}
-
-/** 后台复核所有画布里"代发待复核"的占位卡（面板心跳之外独立跑，20 秒一轮）：
- *  真 bot 已存在=主人确认过 → 清 check；wait done/failure 或转写 marker 后 error=
- *  慢死实锤 → 拉黑代发 Bot、撤占位、post canvas.error 报 toast；wait done/success=
- *  转健康（进 10 分钟缓存）；30 分钟仍无定论=放弃跟踪，占位留由人工处理。 */
-type RecheckBoard = {
-  offers: OfferRow[]
-  layout: Record<string, { x: number; y: number }>
-  bindings: Record<string, string> | null
-  templates: Record<string, string>
-}
-type RecheckHooks = {
-  /** 当前画布的内存副本（未加载/不是当前板时返回 null → 走存储读改写）。 */
-  board: (boardId: string) => RecheckBoard | null
-  persistBindings: () => Promise<void>
-  onTouched: () => void
-}
-/** activate 时挂上真实钩子；测试用 testHooks.recheckProxyPending 注入自己的回调。 */
-let recheckHooks: RecheckHooks | null = null
-let rechecking = false
-/** 撤一张死占位卡：从 offers 里删掉并把 layout/绑定/模板归属一起清干净（当前板改内存
- *  副本并落盘；其他板按 boardKey 读改写）。调用方负责随后写 offersKeyRaw。 */
-async function revokeOfferCard(hooks: RecheckHooks | null, cur: RecheckBoard | null, boardId: string, offer: OfferRow): Promise<void> {
-  const orca = workerApi!
-  if (cur) {
-    delete cur.layout[`offer:${offer.key}`]
-    if (cur.bindings) delete cur.bindings[`offer:${offer.key}`]
-    delete cur.templates[`offer:${offer.key}`]
-    await orca.storage.set(boardKey(boardId, K_LAYOUT), jsonSafe(cur.layout))
-    await hooks!.persistBindings()
-    await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(cur.templates))
-  } else {
-    const layout = (await orca.storage.get(boardKey(boardId, K_LAYOUT))) as Record<string, { x: number; y: number }> | undefined
-    if (layout && `offer:${offer.key}` in layout) {
-      delete layout[`offer:${offer.key}`]
-      await orca.storage.set(boardKey(boardId, K_LAYOUT), jsonSafe(layout))
-    }
-    const bindings = (await orca.storage.get(boardKey(boardId, K_BINDINGS))) as Record<string, string> | undefined
-    if (bindings && `offer:${offer.key}` in bindings) {
-      delete bindings[`offer:${offer.key}`]
-      await orca.storage.set(boardKey(boardId, K_BINDINGS), jsonSafe(bindings))
-    }
-    const nt = (await orca.storage.get(K_NODE_TEMPLATES)) as Record<string, string> | undefined
-    if (nt && `offer:${offer.key}` in nt) {
-      delete nt[`offer:${offer.key}`]
-      await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(nt))
-    }
-  }
-}
-async function proxyRecheckPass(hooks: RecheckHooks | null): Promise<void> {
-  const orca = workerApi
-  if (!orca || rechecking) return
-  rechecking = true
-  try {
-    const keys = await orca.storage.keys().catch(() => [])
-    const boardKeys = keys.filter((key) => key === K_OFFERS || key.endsWith(`:${K_OFFERS}`))
-    const blacklist = await loadBlacklist(orca)
-    let touched = false
-    for (const offersKeyRaw of boardKeys) {
-      const boardId = offersKeyRaw === K_OFFERS ? MAIN_BOARD_ID : offersKeyRaw.slice(0, -(`:${K_OFFERS}`.length))
-      // 当前画布直接改内存副本（flow.create/flow.drop 可能正持有未落盘的推送，对存储
-      // 做读-改-写会覆盖丢成员——实测丢过成员一）。其他画布没有内存副本，读改写存储。
-      const cur = hooks?.board(boardId) ?? null
-      const raw = cur ? cur.offers : ((await orca.storage.get(offersKeyRaw)) as OfferRow[] | undefined)
-      if (!Array.isArray(raw) || raw.length === 0) continue
-      const pending = raw.filter((o) => o.proxyCheck || o.sending)
-      if (pending.length === 0) continue
-      const aliveNames = new Set((await testHooks.deps.botList())?.map((b) => b.name) ?? [])
-      let changed = false
-      for (const offer of pending) {
-        if (offer.sending) {
-          // 后台代发占位：真 bot 出现=主人已确认（卡片先于核验完成被点了）；
-          // 队列已空而占位还挂着=worker 中途重启掐断了链路，撤卡免得永远"正在发出"。
-          if (aliveNames.has(offer.name)) {
-            offer.sending = false
-            changed = true
-          } else if (proxyPending === 0 && Date.now() - offer.createdAt > 90_000) {
-            raw.splice(raw.indexOf(offer), 1)
-            await revokeOfferCard(hooks, cur, boardId, offer)
-            changed = true
-            workerApi?.log(`[建卡复核] 代发链路中断（worker 重启？），撤占位 offer=${offer.name}`)
-            orca.panels.post('canvas.error', { action: '建卡代发', reason: `「${offer.name}」的卡片代发中断（插件曾重启），占位已移除，请重新创建` })
-          }
-          continue
-        }
-        const c = offer.proxyCheck as ProxyCheck
-        if (aliveNames.has(offer.name)) {
-          // 主人已在 Orca 点了确认：真 bot 出现了，占位自然交接，复核结束。
-          offer.proxyCheck = null
-          changed = true
-          workerApi?.log(`[建卡复核] bot 已确认创建，清复核标记 offer=${offer.name}`)
-          continue
-        }
-        let dead: string | null = null
-        let healthy = false
-        if (blacklist[c.bot]) {
-          // 代发 Bot 在"收单之后、复核之前"被别的复核轮拉黑过：它的队列永不出队，
-          // 这张卡必然发不出去（实测 queued 卡死），不必再等 wait。
-          dead = `代发 Bot 已被拉黑（${blacklist[c.bot].reason}）`
-        } else if (c.rid) {
-          const wait = await testHooks.deps.run<{ status?: string; outcome?: string }>(['agent', 'wait', c.rid, '--timeout', '1'], 6_000)
-          if (wait.ok && wait.result.status === 'done') {
-            if (wait.result.outcome === 'failure') dead = '整轮失败（会话模型可能已失效）'
-            else healthy = true
-          }
-        }
-        if (!dead && !healthy) {
-          const read = await testHooks.deps.run<{ entries?: { kind?: string; text?: string }[] }>(['agent', 'read', c.sid, '--limit', '6'], 10_000)
-          if (read.ok) {
-            const entries = read.result.entries ?? []
-            let mi = -1
-            for (let i = entries.length - 1; i >= 0; i--) if ((entries[i].text ?? '').includes(c.marker)) { mi = i; break }
-            if (mi >= 0) {
-              const after = entries.slice(mi + 1)
-              const err = after.find((e) => e.kind === 'error')
-              if (err) dead = (err.text ?? '会话执行失败').slice(0, 140)
-              else if (after.some((e) => e.kind === 'tool')) healthy = true // 工具在跑：卡片确实在被执行
-            }
-          }
-        }
-        if (healthy) {
-          offer.proxyCheck = null
-          lastGoodProxy = { name: c.bot, at: Date.now() }
-          changed = true
-          workerApi?.log(`[建卡复核] 代发会话确认健康 bot=${c.bot} offer=${offer.name}`)
-        } else if (dead) {
-          await addBlacklist(orca, blacklist, c.bot, dead)
-          if (lastGoodProxy?.name === c.bot) lastGoodProxy = null
-          raw.splice(raw.indexOf(offer), 1)
-          changed = true
-          await revokeOfferCard(hooks, cur, boardId, offer)
-          orca.panels.post('canvas.error', { action: '建卡代发', reason: `「${offer.name}」的代发 Bot「${c.bot}」会话执行失败：${dead}；占位已移除，该 Bot 拉黑 6 小时` })
-          workerApi?.log(`[建卡复核] 慢死实锤，拉黑+撤占位 bot=${c.bot} offer=${offer.name}: ${dead}`)
-        } else if (Date.now() - c.at > 30 * 60_000) {
-          offer.proxyCheck = null // 久无定论：停止跟踪，占位留在画布由人处理
-          changed = true
-        }
-      }
-      if (changed) {
-        await orca.storage.set(offersKeyRaw, jsonSafe(raw))
-        touched = true
-      }
-    }
-    if (touched) hooks?.onTouched()
-  } finally {
-    rechecking = false
-  }
-}
 const K_AUDIT = 'audit'
 const K_FLOWS = 'flows'
 const K_VIEWS = 'views'
@@ -395,21 +94,207 @@ export type Deps = {
   projects: () => Promise<{ id: string; name: string }[]>
 }
 
-// Tests swap these; Orca always uses the real ones. `resetProxyCache` keeps the module-level
-// healthy-proxy cache from leaking between tests.
-export const testHooks: { deps: Deps; resetProxyCache: () => void; recheckProxyPending: (onTouched: () => void) => Promise<void>; proxyIdle: () => Promise<void>; setBotAvatars: (map: Record<string, string>) => void } = {
+// Tests swap these; Orca always uses the real ones. `resetCaches` keeps module-level caches
+// from leaking between tests; `waitGuiChain` waits for the background official-dialog chain.
+export const testHooks: { deps: Deps; resetCaches: () => void; waitGuiChain: () => Promise<void>; setBotAvatars: (map: Record<string, string>) => void } = {
   deps: realDeps(),
-  resetProxyCache: () => { lastGoodProxy = null; botAvatarMap = {}; botAvatarJson = '' },
-  proxyIdle,
+  resetCaches: () => { botAvatarMap = {}; botAvatarJson = '' },
+  waitGuiChain: guiChainIdle,
   setBotAvatars: (map) => { botAvatarMap = map },
-  recheckProxyPending: (onTouched) =>
-    proxyRecheckPass(recheckHooks ? { ...recheckHooks, onTouched } : { board: () => null, persistBindings: async () => undefined, onTouched }),
 }
 
 /** Orca sidebars this plugin hid for canvas fullscreen and has not restored yet. Module-level
  *  so `deactivate` can undo them even if the panel vanished first. */
 let hiddenChrome: string[] = []
 let workerApi: OrcaWorkerApi | null = null
+
+// ---- 官方「新建 bot」窗口的 GUI 自动化 ----
+// 宿主没有建 bot 的编程接口（HostMethods/commands.run 白名单、深链、CLI 全部实查无此口；
+// CLI 原文甚至写明 "A bot can't create a bot"），唯一可编程通道是或卡自身的无障碍树自动化
+// （`orca computer`）。序列实测验证：侧边栏 ＋ → 菜单项 → 官方对话框 → 名称 set-value →
+// 身份 click+type。只预填、绝不代点「创建/关闭」——创建按钮必须留给人亲手按。
+
+/** 控件标签的多语言候选：优先从 Orca 自带语言包现读（升级也不脱钩），失败退回内置三语。
+ *  createMenu=侧边栏 ＋ 钮；menu=菜单里的「新建 bot」项；dialog=对话框标题；
+ *  fieldName/fieldIdentity=表单两个输入框的标签。 */
+type GuiLabels = { createMenu: string[]; menu: string[]; dialog: string[]; fieldName: string[]; fieldIdentity: string[] }
+const GUI_FALLBACK_LABELS: GuiLabels = {
+  createMenu: ['新建 bot、群聊或文件夹', '新增 bot、群組聊天或資料夾', 'New bot, group chat or folder'],
+  menu: ['新建 bot', '新 bot', 'New bot'],
+  dialog: ['新建 bot', '新 bot', 'New bot'],
+  fieldName: ['名称', '名稱', 'Name'],
+  fieldIdentity: ['身份', '身分', 'Identity'],
+}
+const GUI_LOCALE_PATHS = [
+  join('resources', 'app.asar.unpacked', 'out', 'main', 'chunks'),
+  join('resources', 'app.asar.unpacked', 'out', 'renderer', 'assets'),
+]
+function guiLabelCandidates(): GuiLabels {
+  if (guiLabelsCache) return guiLabelsCache
+  const out: GuiLabels = { createMenu: [], menu: [], dialog: [], fieldName: [], fieldIdentity: [] }
+  const push = (arr: string[], v: unknown) => {
+    if (typeof v === 'string' && v.trim() && !arr.includes(v)) arr.push(v)
+  }
+  const root = process.execPath ? dirname(process.execPath) : ''
+  if (!root) return (guiLabelsCache = GUI_FALLBACK_LABELS)
+  for (const dir of GUI_LOCALE_PATHS) {
+    let names: string[] = []
+    try {
+      names = readdirSync(join(root, dir)).filter((n) => n.endsWith('.json'))
+    } catch {
+      continue
+    }
+    for (const name of names) {
+      let j: unknown
+      try {
+        j = JSON.parse(readFileSync(join(root, dir, name), 'utf8'))
+      } catch {
+        continue
+      }
+      const bots = (j as { bots?: Record<string, Record<string, unknown>> })?.bots
+      if (!bots?.new) continue
+      push(out.createMenu, bots.folders?.createMenu)
+      push(out.menu, bots.section?.newBot)
+      push(out.dialog, bots.new?.title)
+      push(out.fieldName, bots.new?.name)
+      push(out.fieldIdentity, bots.new?.purposeLabel)
+    }
+  }
+  const merged = { ...GUI_FALLBACK_LABELS }
+  for (const key of Object.keys(out) as (keyof GuiLabels)[]) {
+    merged[key] = [...out[key], ...GUI_FALLBACK_LABELS[key]]
+  }
+  guiLabelsCache = merged
+  return merged
+}
+let guiLabelsCache: GuiLabels | null = null
+
+/** `orca computer get-app-state` 的无障碍树一行：`  41 按钮 名称…, Secondary Actions: …`。
+ *  找「角色 + 标签」精确结尾的行（标签后只允许紧跟 `,`/`（` 或行尾），避免把
+ *  「新建 bot、群聊或文件夹」的 ＋ 钮当成「新建 bot」菜单项。角色词用于区分
+ *  菜单项/对话框标题/同名文本。 */
+function guiLineIdx(tree: string, labels: string[], roleWords?: string[]): number | null {
+  for (const label of labels) {
+    for (const line of tree.split('\n')) {
+      const m = line.match(/^\s*(\d+)\s+(.+)$/)
+      if (!m || !m[2].includes(label)) continue
+      const i = m[2].indexOf(label)
+      const role = m[2].slice(0, i).trim().toLowerCase()
+      const after = m[2].slice(i + label.length)
+      if (after && !/^[,，（(]/.test(after)) continue
+      if (roleWords && !roleWords.some((w) => role.includes(w))) continue
+      return Number(m[1])
+    }
+  }
+  return null
+}
+
+/** 一次官方窗口链共用一个 `--session` 命名空间：get-app-state 的 "No change" 增量缓存
+ *  按命名空间分（新命名空间必返全新树），而 click/set-value/type-text 只认同一命名空间
+ *  里最近一次快照的元素索引（实测：跨命名空间点按报 "not in the current cached
+ *  snapshot"）。整条链（取树→点＋→点菜单→预填）必须在同一个 sid 里走。 */
+function guiSession(): string {
+  return `cnxl-canvas-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+async function guiTree(sid: string): Promise<string | null> {
+  const r = await testHooks.deps.run<{ snapshot?: { treeText?: string } }>(
+    ['computer', 'get-app-state', '--app', 'Orca', '--session', sid, '--max-elements', '6000', '--no-screenshot', '--json'],
+    30_000
+  )
+  if (!r.ok) return null
+  const text = r.result?.snapshot?.treeText ?? ''
+  return text.includes('No change detected') ? null : text
+}
+
+async function guiPollIdx(sid: string, labels: string[], roleWords: string[] | undefined, timeoutMs: number): Promise<number | null> {
+  const until = Date.now() + timeoutMs
+  for (;;) {
+    // 同一 sid：界面没变会命中 "No change"（返回 null，继续等）；一步点击让界面变了，
+    // 再取就是新树——所以轮询到目标出现即拿到它的当前索引，且该索引就在本次快照里。
+    const tree = await guiTree(sid)
+    if (tree) {
+      const idx = guiLineIdx(tree, labels, roleWords)
+      if (idx != null) return idx
+    }
+    if (Date.now() >= until) return null
+    await new Promise((r) => setTimeout(r, 400))
+  }
+}
+
+async function guiClick(sid: string, index: number): Promise<string | null> {
+  const r = await testHooks.deps.run(['computer', 'click', '--app', 'Orca', '--session', sid, '--element-index', String(index), '--restore-window', '--no-screenshot', '--json'], 20_000)
+  return r.ok ? null : r.message || r.code
+}
+
+/** 拉起官方「新建 bot」对话框并预填名称+身份；到此为止——「创建」由用户在窗口里亲手点。
+ *  实测教训：这个对话框关不掉（无 Esc 行为，点它的「关闭」触发整窗关闭确认），所以任何
+ *  中途失败都只报原因，不做清理动作。 */
+async function openOfficialBotDialog(name: string, purpose: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const L = guiLabelCandidates()
+  const fail = (reason: string) => ({ ok: false as const, reason })
+  const sid = guiSession()
+  const tree = await guiTree(sid)
+  if (tree == null) return fail('无法读取 Orca 界面（computer 自动化不可用）')
+  if (guiLineIdx(tree, L.dialog, ['对话框', 'dialog']) != null) return fail('Orca 已经开着一个「新建 bot」窗口：先完成或关闭它再试')
+  const plus = guiLineIdx(tree, L.createMenu)
+  if (plus == null) return fail('没找到侧边栏 Bots 区的「新建 bot」按钮（侧边栏可能被折叠）')
+  const c1 = await guiClick(sid, plus)
+  if (c1) return fail(`点击「新建 bot」按钮失败：${c1}`)
+  const menu = await guiPollIdx(sid, L.menu, ['菜单项', '菜单', 'menu'], 4000)
+  if (menu == null) return fail('「新建 bot」菜单没有弹出（可能被其他窗口打断）')
+  const c2 = await guiClick(sid, menu)
+  if (c2) return fail(`点击「新建 bot」菜单项失败：${c2}`)
+  const nameIdx = await guiPollIdx(sid, L.fieldName, ['编辑', 'edit', 'text'], 6000)
+  if (nameIdx == null) return fail('官方「新建 bot」窗口没有出现')
+  const sv = await testHooks.deps.run(['computer', 'set-value', '--app', 'Orca', '--session', sid, '--element-index', String(nameIdx), '--value', name, '--no-screenshot', '--json'], 20_000)
+  if (!sv.ok) return fail(`名称预填失败：${sv.message || sv.code}`)
+  if (purpose) {
+    // 身份是 textarea：set-value 实测无效（ok:false），必须点进去再敲字（真机验证的序列）。
+    const idIdx = await guiPollIdx(sid, L.fieldIdentity, ['编辑', 'edit', 'text'], 4000)
+    if (idIdx != null) {
+      await guiClick(sid, idIdx)
+      await testHooks.deps.run(['computer', 'type-text', '--app', 'Orca', '--session', sid, '--text', purpose, '--no-screenshot', '--json'], 20_000)
+    }
+  }
+  return { ok: true }
+}
+
+/** 官方对话框链串行执行（同板连点/流程整组放下时防两次自动化互相踩）。 */
+let guiChain: Promise<unknown> = Promise.resolve()
+let guiPending = 0
+function queueGui<T>(fn: () => Promise<T>): Promise<T> {
+  const run = guiChain.then(fn, fn)
+  guiChain = run.then(
+    () => undefined,
+    () => undefined
+  )
+  guiPending++
+  void run.then(
+    () => guiPending--,
+    () => guiPending--
+  )
+  return run
+}
+async function guiChainIdle(): Promise<void> {
+  while (guiPending > 0) await new Promise((r) => setTimeout(r, 50))
+}
+
+/** 待创建 bot 的看守：官方窗口里出现同名 bot 就重建画布（build 负责迁移绑定/布局）。
+ *  main() 装填 tick 回调（它要读 main 作用域的 store/refresh）；deactivate 撤表。 */
+let pendingTimer: CanvasInterval | null = null
+let pendingWatcherTick: (() => Promise<boolean>) | null = null
+function ensurePendingWatcher(): void {
+  if (pendingTimer) return
+  pendingTimer = setInterval(() => {
+    void (async () => {
+      if (!(await pendingWatcherTick?.())) return
+      clearInterval(pendingTimer)
+      pendingTimer = null
+    })().catch(() => undefined)
+  }, 5_000)
+  pendingTimer.unref?.()
+}
 
 function realDeps(): Deps {
   const cliOff = () => process.env.ORCA_CANVAS_DISABLE_CLI === '1'
@@ -557,9 +442,9 @@ async function loadGroups(orca: OrcaWorkerApi, key: string): Promise<CanvasGroup
   const v = await orca.storage.get(key)
   return Array.isArray(v) ? (v as CanvasGroup[]) : []
 }
-async function loadOffers(orca: OrcaWorkerApi, key: string): Promise<OfferRow[]> {
+async function loadPendingBots(orca: OrcaWorkerApi, key: string): Promise<PendingBot[]> {
   const v = await orca.storage.get(key)
-  return Array.isArray(v) ? (v as OfferRow[]) : []
+  return Array.isArray(v) ? (v as PendingBot[]).filter((p) => typeof p?.name === 'string') : []
 }
 async function loadAudit(orca: OrcaWorkerApi, key: string): Promise<AuditEntry[]> {
   const v = await orca.storage.get(key)
@@ -752,7 +637,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     layout: {} as LayoutMap,
     edges: [] as CanvasEdge[],
     groups: [] as CanvasGroup[],
-    offers: [] as OfferRow[],
+    pending: [] as PendingBot[],
     flows: [] as CanvasTemplate[],
     audit: [] as AuditEntry[],
     views: {} as Record<string, NodeView>,
@@ -795,7 +680,11 @@ function k(base: string): string {
     store.layout = await loadLayout(orca, k(K_LAYOUT))
     store.edges = await loadCustomEdges(orca, k(K_EDGES))
     store.groups = await loadGroups(orca, K_GROUPS)
-    store.offers = await loadOffers(orca, k(K_OFFERS))
+    store.pending = await loadPendingBots(orca, k(K_PENDING))
+    // 0.1.87 及更早的代发机器留下的存储（创建卡 offers、坏会话拉黑表）已无人再读：
+    // 升级后一次性删除，不留幽灵数据（拉黑表会把老用户永久卡在旧故障上）。
+    if ((await orca.storage.get(k('offers'))) != null) await orca.storage.delete(k('offers'))
+    if ((await orca.storage.get('proxyFailures')) != null) await orca.storage.delete('proxyFailures')
     store.flows = await loadFlows(orca, K_FLOWS)
     store.audit = await loadAudit(orca, k(K_AUDIT))
     store.views = await loadRecord<NodeView>(orca, k(K_VIEWS))
@@ -916,6 +805,66 @@ function k(base: string): string {
       }
     }
 
+    const aliveNames = new Set((bots ?? []).map((b) => b.name))
+    await prunePending()
+    // 待创建的 bot 在官方窗口里被点「创建」后：意图消失，创建时预置的绑定/布局/模板归属/
+    // 清单/连线全部迁移到真 bot 节点上（画布"点了创建就出现在落点"的体验由这里兑现）。
+    // 迁移必须赶在 buildScene 之前：snapshot.edges 是 store.edges 的拷贝，改晚了这一轮
+    // 的快照就带着被剪掉的 pending: 连线（拖线→建 bot 的连线当场消失，实测）。
+    const pendingAlive = store.pending.filter((p) => aliveNames.has(p.name))
+    if (pendingAlive.length > 0) {
+      const boundFor = store.bindings ?? {}
+      let edgesMoved = false
+      let tplTouched = false
+      for (const p of pendingAlive) {
+        const botId = `bot:${p.name}`
+        const pendingId = `pending:${p.key}`
+        // 兼容旧代发的占位 id：0.1.87 前留下的 offer: 意图/坐标/连线一并治愈迁移。
+        const legacyId = `offer:${p.key}`
+        if (boundFor[botId] == null && boundFor[pendingId] != null) {
+          boundFor[botId] = boundFor[pendingId]
+          delete boundFor[pendingId]
+        }
+        if (boundFor[botId] == null && boundFor[legacyId] != null) {
+          boundFor[botId] = boundFor[legacyId]
+          delete boundFor[legacyId]
+        }
+        const ghostPos = store.layout[pendingId] ?? store.layout[legacyId]
+        if (ghostPos && store.layout[botId] == null) store.layout[botId] = ghostPos
+        delete store.layout[pendingId]
+        delete store.layout[legacyId]
+        for (const e of store.edges) {
+          if (e.from === pendingId || e.from === legacyId) {
+            e.from = botId
+            edgesMoved = true
+          }
+          if (e.to === pendingId || e.to === legacyId) {
+            e.to = botId
+            edgesMoved = true
+          }
+        }
+        const tpl = store.nodeTemplates[pendingId] ?? store.nodeTemplates[legacyId]
+        if (tpl && store.nodeTemplates[botId] == null) {
+          store.nodeTemplates[botId] = tpl
+          tplTouched = true
+        }
+        delete store.nodeTemplates[pendingId]
+        delete store.nodeTemplates[legacyId]
+        if (p.steps?.length && store.stepLists[botId] == null) store.stepLists[botId] = p.steps
+      }
+      store.pending = store.pending.filter((p) => !aliveNames.has(p.name))
+      await orca.storage.set(k(K_PENDING), jsonSafe(store.pending))
+      await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
+      if (edgesMoved) {
+        store.edges = store.edges.filter((e, i, a) => a.findIndex((x) => x.id === e.id) === i && e.from !== e.to)
+        await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
+      }
+      if (tplTouched) await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
+      store.bindings = boundFor
+      await persistBindings()
+      void audit('bot.created', pendingAlive.map((p) => p.name).join('、') + '（官方窗口创建完成，已接入画布）')
+    }
+
     const snapshot = buildScene({
       psWorktrees: ps ?? [],
       bots: bots ?? [],
@@ -929,32 +878,6 @@ function k(base: string): string {
       botAvatars: botAvatarMap,
       warnings,
     })
-
-    // Pending create cards (bot create --offer not yet accepted) show as placeholder nodes;
-    // once the bot exists Orca's own list carries it and the placeholder disappears.
-    const aliveNames = new Set((bots ?? []).map((b) => b.name))
-    for (const offer of store.offers) {
-      if (offer.accepted || aliveNames.has(offer.name)) continue
-      snapshot.nodes.push({
-        id: `offer:${offer.key}`,
-        name: offer.name,
-        purpose: offer.purpose,
-        host: 'local',
-        hostConnected: true,
-        agent: offer.agent ?? null,
-        state: 'idle',
-        // 发送中/复核中/已确认：summary 区分开，死会话的占位活不过一轮复核（被撤）。
-        summary: offer.sending ? '正在通过 Bot 会话发出创建卡片…' : offer.proxyCheck ? '创建卡片已代发，正在核验代发会话是否真的接单' : '等待在 Orca 卡片中确认创建',
-        todoCount: 0,
-        bot: offer.name,
-        botHome: true,
-        steps: offer.steps,
-        source: 'offer',
-        // 占位的模板归属：offer 本就存在该板的按键下（按板隔离），没有显式归属时
-        // 归属当前板——修复"模板板上建的卡片永远看不到"（旧数据没有归属，同样兜住）。
-        template: store.nodeTemplates[`offer:${offer.key}`] ?? (store.boardId !== MAIN_BOARD_ID ? store.boardId : null),
-      })
-    }
     if (agents.length > 0) snapshot.agents = agents
     if (projects.length > 0) snapshot.projects = projects
 
@@ -1051,31 +974,6 @@ function k(base: string): string {
     } else {
       const bound = store.bindings
       let rebound = false
-      // 画布发出的创建卡被确认后：占位 offer 换成真 bot 节点，绑定关系跟过去。
-      for (const offer of store.offers) {
-        const botId = `bot:${offer.name}`
-        if (bound[botId] == null && bound[`offer:${offer.key}`] != null && aliveNames.has(offer.name)) {
-          bound[botId] = bound[`offer:${offer.key}`]
-          rebound = true
-          // 占位期间画的连线跟着改挂到真 bot 节点上（否则确认后连线凭空消失）。
-          const offerId = `offer:${offer.key}`
-          let edgeMoved = false
-          for (const e of store.edges) {
-            if (e.from === offerId) { e.from = botId; edgeMoved = true }
-            if (e.to === offerId) { e.to = botId; edgeMoved = true }
-          }
-          if (edgeMoved) {
-            store.edges = store.edges.filter((e, i, a) => a.findIndex((x) => x.id === e.id) === i && e.from !== e.to)
-            await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
-          }
-          // 模板归属也要跟过去：否则确认后真 bot 节点在模板板上又被过滤掉。
-          const tpl = store.nodeTemplates[`offer:${offer.key}`]
-          if (tpl && store.nodeTemplates[botId] == null) {
-            store.nodeTemplates[botId] = tpl
-            await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
-          }
-        }
-      }
       // 幽灵绑定治愈：早期「从已创建中选取」给有 bot-home 工作区的 bot 记了 `bot:<名>`,
       // 但那种 bot 的画布节点其实是它的工作区（id=worktreeId），`bot:<名>` 永远渲染不出节点
       // （实测：接入提示成功、画布空空）。把旧绑定搬到真节点上，删幽灵，坐标一并带走。
@@ -1214,102 +1112,67 @@ function k(base: string): string {
     return { ok: true, path: file, created }
   }
 
-  /** 凭建卡 marker 在各 Bot 首页会话里找回代发落点（proxyCheck 凭据被复核清掉时的兜底；
-   *  建卡瞬间的"秒开"也用它）。新卡 marker 直接带 key；旧卡 marker 是独立时间戳，退一步按名字匹配。 */
-  async function findProxyChat(key: string, offerName: string): Promise<{ bot: string; sid: string } | null> {
-    const bots = (await testHooks.deps.botList()) ?? []
-    for (const b of bots) {
-      if (b.paused) continue
-      const chats = await testHooks.deps.run<{ chats?: { id?: string; lastAsked?: string }[] }>(['bot', 'chats', '--bot', b.name], 10_000)
-      if (!chats.ok) continue
-      const hit = (chats.result.chats ?? []).find(
-        (c) => String(c.lastAsked ?? '').includes(`无限画布建卡请求 ${key}`) || (String(c.lastAsked ?? '').includes('无限画布建卡请求') && String(c.lastAsked ?? '').includes(`「${offerName}」`))
-      )
-      if (hit?.id) return { bot: b.name, sid: hit.id }
+  /** 超时意图=用户放弃创建：连同预置的绑定/落点/模板归属/清单一起忘掉。返回是否清掉过。 */
+  const prunePending = async (): Promise<boolean> => {
+    const now = Date.now()
+    const expired = store.pending.filter((p) => now - p.createdAt >= PENDING_TTL_MS)
+    if (expired.length === 0) return false
+    store.pending = store.pending.filter((p) => now - p.createdAt < PENDING_TTL_MS)
+    for (const p of expired) {
+      const botId = `bot:${p.name}`
+      if (store.bindings?.[botId] === 'canvas') delete store.bindings[botId]
+      delete store.layout[botId]
+      delete store.nodeTemplates[botId]
+      delete store.stepLists[botId]
     }
-    return null
+    await orca.storage.set(k(K_PENDING), jsonSafe(store.pending))
+    await persistBindings()
+    await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
+    await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
+    await orca.storage.set(k(K_STEPS), jsonSafe(store.stepLists))
+    return true
   }
 
-  /** 建卡瞬间秒开：卡片必须由主人亲手点确认（宿主闸），那就把"找卡片"的成本降到 0——
-   *  凭代发落点 bot/sid 直接跳进放卡片的 Bot 会话。sid 缺失时退到按 marker 找回；都找不到
-   *  不算失败（卡片已发出是事实），toast 会引导用户点占位卡再试。 */
-  async function openProxyChatNow(bot: string | null, sid: string | null, key: string, offerName: string): Promise<{ opened: boolean; bot?: string }> {
-    if (bot && sid) {
-      const r = await testHooks.deps.run(['bot', 'chats', 'open', sid, '--bot', bot, '--focus'], 15_000)
-      if (r.ok) return { opened: true, bot }
+  /** 记下待创建意图：绑定/落点/模板归属预置到真 bot 的节点 id 上，watcher 盯着 bot 出现，
+   *  build 把意图销掉、预置兑现（"官方窗口里点了创建→节点出现在落点"）。写当前板数据；
+   *  调用方保证 store.boardId 就是要落的板（node.create/flow.drop 都在当前板上操作）。 */
+  const registerPendingBot = async (botName: string, botPurpose: string, x?: number, y?: number, template?: string, from?: string): Promise<void> => {
+    store.pending = store.pending.filter((p) => p.name !== botName)
+    const key = `pb_${Date.now().toString(36)}`
+    store.pending.push({ key, name: botName, purpose: botPurpose, createdAt: Date.now() })
+    await orca.storage.set(k(K_PENDING), jsonSafe(store.pending))
+    // 拖线→就地新建 Bot：源节点先连到意图上，bot 出现后 build 把这条边改挂到真节点
+    //（迁移块认 pending: 端点）。真节点还不存在，循环检查无从谈起——只能尽力而为。
+    if (from && from !== `bot:${botName}` && !store.edges.some((e) => e.from === from && e.to === `pending:${key}`)) {
+      store.edges.push({ id: `manual:${from}->pending:${key}`, from, to: `pending:${key}`, kind: 'manual', builtin: false })
+      await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
     }
-    const hit = await findProxyChat(key, offerName)
-    if (hit) {
-      const r = await testHooks.deps.run(['bot', 'chats', 'open', hit.sid, '--bot', hit.bot, '--focus'], 15_000)
-      if (r.ok) return { opened: true, bot: hit.bot }
+    await bindNode(`bot:${botName}`, 'canvas')
+    if (x != null && y != null) {
+      store.layout[`bot:${botName}`] = { x, y }
+      await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
     }
-    return { opened: false }
+    // 模板板上建的节点归属当前板（和 worktree 分支同一规则），模板表单建的记模板 id。
+    const tplFor = template ? `tpl-${template}` : store.boardId !== MAIN_BOARD_ID ? store.boardId : null
+    if (tplFor) {
+      store.nodeTemplates[`bot:${botName}`] = tplFor
+      await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
+    }
+    ensurePendingWatcher()
+    void refresh(true)
   }
 
-  // 占位卡「去确认」：打开代发创建卡片的 Bot 会话。卡片只能由主人在 Orca 的 Bot 聊天里
-  // 点 Create bot 生效（宿主权限：bot create 只能在 Bot 会话发、且必须主人确认）；
-  // 代发凭据在 proxyCheck，凭据被复核清掉时按建卡 marker 在各 Bot 首页会话里找回。
-  orca.panels.handle('offer.openCard', async (input) => {
-    const req = input && typeof input === 'object' && 'key' in input ? input : {}
-    const key = 'key' in req ? String(req.key ?? '') : ''
-    const boardId = 'boardId' in req && typeof req.boardId === 'string' && req.boardId ? req.boardId : store.boardId
-    const offers = ((await orca.storage.get(offersKey(boardId))) as OfferRow[] | undefined) ?? []
-    const offer = offers.find((o) => o.key === key)
-    if (!offer) return { ok: false, reason: '占位卡已不存在（可能已确认创建）' }
-    if (offer.sending) return { ok: false, reason: '卡片还在后台发送中，稍等片刻再点' }
-    // 代发落点持久在 via（复核清掉 proxyCheck 后仍能直达），旧数据退回 proxyCheck/marker 找回。
-    if (offer.via?.sid) {
-      const r = await testHooks.deps.run(['bot', 'chats', 'open', offer.via.sid, '--bot', offer.via.bot, '--focus'], 15_000)
-      if (r.ok) return { ok: true, bot: offer.via.bot }
-      return { ok: false, reason: `打开「${offer.via.bot}」的会话失败：${r.message || r.code}` }
+  /** 画布发起 Bot 创建：拉起 Orca 官方「新建 bot」窗口并预填（宿主无建 bot 接口，GUI 自动化
+   *  是唯一通道；见模块顶部注释）。窗口打开后才记意图——失败就不留幽灵；真 bot 出现后
+   *  watcher/build 把它接上画布落点。x/y=就地连线/放下的落点（没有就按列表自然位置出现）。 */
+  const createBotViaOfficialDialog = async (botName: string, botPurpose: string, x?: number, y?: number, template?: string, from?: string): Promise<{ ok: boolean; reason?: string }> => {
+    if ((await testHooks.deps.botList())?.some((b) => b.name === botName)) {
+      return { ok: false, reason: `Bot「${botName}」已存在：可在 Orca 里打开它，或换个名字` }
     }
-    if (offer.proxyCheck?.sid) {
-      const r = await testHooks.deps.run(['bot', 'chats', 'open', offer.proxyCheck.sid, '--bot', offer.proxyCheck.bot, '--focus'], 15_000)
-      if (r.ok) return { ok: true, bot: offer.proxyCheck.bot }
-      return { ok: false, reason: `打开「${offer.proxyCheck.bot}」的会话失败：${r.message || r.code}` }
-    }
-    const hit = await findProxyChat(key, offer.name)
-    if (hit) {
-      const r = await testHooks.deps.run(['bot', 'chats', 'open', hit.sid, '--bot', hit.bot, '--focus'], 15_000)
-      if (r.ok) return { ok: true, bot: hit.bot }
-    }
-    return { ok: false, reason: '没找到代发创建卡片的 Bot 会话：去各 Bot 的 Home 聊天里找「建卡请求」' }
-  })
-
-  /** 后台把占位卡经 Bot 会话代发出去：占位已在画布上（sending 态），这里跑完
-   *  send→wait→转写核验整条链再回写。成功=填 proxyCheck/via+秒开确认会话；失败=撤占位+toast。
-   *  回写走"创建那一刻所在板"：当前板用内存 store（防覆盖 flow.drop 攒的推送），
-   *  其他板按 boardKey 读改写存储。 */
-  async function finishOfferSend(boardId: string, key: string, botName: string, botPurpose: string, agent?: string, template?: string): Promise<void> {
-    const proxy = await proxyOfferViaBot(orca, botName, botPurpose, agent, template, key)
-    const cur = store.boardId === boardId
-    const offers = cur ? store.offers : (((await orca.storage.get(offersKey(boardId))) as OfferRow[] | undefined) ?? [])
-    const offer = offers.find((o) => o.key === key)
-    if (!offer) {
-      // 占位已被用户手动撤掉/确认成卡：代发结果无人认领，只记日志。
-      if (proxy.ok) orca.log(`[建卡代发] 占位已不在，卡片仍已发出 bot=${proxy.bot} offer=${botName}`)
-      return
-    }
-    if (proxy.ok) {
-      offer.sending = false
-      offer.proxyCheck = proxy.check
-      offer.via = { bot: proxy.bot, sid: proxy.sid }
-      await orca.storage.set(offersKey(boardId), jsonSafe(offers))
-      const chat = await openProxyChatNow(proxy.bot, proxy.sid, key, botName)
-      await audit('bot.create-offer', `${botName}（经 ${proxy.bot} 代发起${chat.opened ? '，已打开确认会话' : ''}，等待确认）`)
-      void refresh(true)
-      orca.panels.post('canvas.offerSent', { name: botName, bot: proxy.bot, chatOpened: chat.opened })
-      return
-    }
-    // 代发失败：占位是画布先画的，这里负责撤干净（布局/绑定/模板归属一起）；
-    // 撤销走 revokeOfferCard（与复核轮同一份清理，cur=当前板内存副本）。
-    const idx = offers.indexOf(offer)
-    if (idx >= 0) offers.splice(idx, 1)
-    await orca.storage.set(offersKey(boardId), jsonSafe(offers))
-    const revokeHooks: RecheckHooks = { board: () => null, persistBindings, onTouched: () => undefined }
-    await revokeOfferCard(revokeHooks, cur ? { offers: store.offers, layout: store.layout, bindings: store.bindings, templates: store.nodeTemplates } : null, boardId, offer)
-    orca.panels.post('canvas.error', { action: '建卡代发', reason: `「${botName}」的创建卡片未能发出：${proxy.reason}` })
-    if (cur) void refresh(true)
+    const opened = await queueGui(() => openOfficialBotDialog(botName, botPurpose))
+    if (!opened.ok) return { ok: false, reason: `${opened.reason}；可在 Orca 侧边栏 Bots 的 ＋ 手动新建（名称「${botName}」）` }
+    await registerPendingBot(botName, botPurpose, x, y, template, from)
+    return { ok: true }
   }
 
   /** Switch to another board: a template card opens that template's own tab (its own isolated
@@ -1458,8 +1321,8 @@ function k(base: string): string {
     return { ok: true, hidden: store.hidden }
   })
 
-  /** Real deletion, per node kind: offers are canvas-local; a worktree goes through Orca's own
-   *  `worktree rm`, which refuses (without --force) when work is uncommitted. Shared by the
+  /** Real deletion, per node kind: a worktree goes through Orca's own `worktree rm`, which
+   *  refuses (without --force) when work is uncommitted; bots stay Orca-managed. Shared by the
    *  per-node menu and the template's 连带删除 sweep; the panel confirms the name first. */
   async function deleteCanvasNode(nodeId: string): Promise<{ ok: boolean; reason?: string }> {
     // 每次重建快照再找节点：lastSnapshot 可能是上一次刷新时另一块画布的（切板后删
@@ -1467,16 +1330,6 @@ function k(base: string): string {
     await build()
     const node = lastSnapshot?.nodes.find((n) => n.id === nodeId)
     if (!node) return { ok: false, reason: '节点不存在，可能已被删除' }
-    if (node.source === 'offer') {
-      store.offers = store.offers.filter((o) => `offer:${o.key}` !== nodeId)
-      delete store.layout[nodeId]
-      delete store.nodeTemplates[nodeId]
-      await orca.storage.set(k(K_OFFERS), jsonSafe(store.offers))
-      await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
-      await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
-      await audit('node.delete', `${node.name}：占位记录已移除（Orca 卡片仍在 Bot 会话中）`)
-      return { ok: true }
-    }
     if (!node.worktreeId) return { ok: false, reason: '该 Bot 由 Orca 管理，请在 Orca 的 Bot 管理里删除' }
     const r = await testHooks.deps.run(['worktree', 'rm', '--worktree', node.worktreeId], 60_000)
     if (!r.ok) {
@@ -1856,58 +1709,25 @@ function k(base: string): string {
     return { ok: false, reason: '需要提供本地路径或 Git 地址' }
   })
 
-  orca.panels.handle('node.create', async ({ kind, name, purpose, agent, projectId, hostId, template, x, y }) => {
+  orca.panels.handle('node.create', async ({ kind, name, purpose, agent, projectId, hostId, template, x, y, from }) => {
     await ensureLoaded()
-    const key = `of_${Date.now().toString(36)}`
     if (kind === 'bot') {
-      // Creation stays in Orca's own flow: the create card is posted and the person confirms
-      // it there. The canvas only marks the pending offer at the drop position (doc §6 权限沿用).
-      // 换行会弄坏代发消息里的命令行，先把名称/职责折成单行。
+      // Bot 创建只走 Orca 官方窗口（宿主没有任何建 bot 的编程接口——实测 HostMethods、
+      // commands.run 白名单、深链、CLI 四通道全无，CLI 原文 "A bot can't create a bot"）：
+      // worker 用无障碍树自动化把官方「新建 bot」对话框拉起来并预填，点「创建」的仍是人。
       const botName = name.replace(/\s*\n\s*/g, ' ').trim()
       const botPurpose = purpose.replace(/\s*\n\s*/g, ' ').trim()
-      const args = ['bot', 'create', '--offer', '--name', botName, '--purpose', botPurpose]
-      if (agent) args.push('--agent', agent)
-      if (template) args.push('--template', template)
-      const r = await testHooks.deps.run<Record<string, unknown>>(args, 20_000)
-      // 宿主只让 Bot 会话发创建卡片（插件 worker 会被拒"Run this from a bot's chat"）。
-      // 被拒后不再在点击路径里等代发链（实测整链 send→wait→转写 ~2-10s，把"点击→节点
-      // 上画布"拖到 11s）：占位卡先落画布（sending 态"正在发出…"秒回），代发+核验排队
-      // 后台跑，完成/失败由 finishOfferSend 收尾推送。
-      const direct = r.ok
-      if (!direct && !/from a bot's chat/i.test(r.message ?? '')) return { ok: false, reason: `创建卡片未能发出：${r.message || r.code}` }
-      const boardAtCreate = store.boardId
-      // A checklist rides along with the card — builtin or person-made templates both qualify;
-      // the ticks later drive the node's progress bar (需求 4/5, 选择 C).
+      if (!botName) return { ok: false, reason: 'Bot 名称不能为空' }
+      const opened = await createBotViaOfficialDialog(botName, botPurpose, x, y, template, from)
+      if (!opened.ok) return opened
+      // 模板带的执行清单预先挂到真 bot 节点上（创建完成迁入 stepLists，进度条照常）。
       const tplSteps = TEMPLATES.find((t) => t.id === template)?.steps ?? store.userTpls.find((t) => t.id === template)?.steps
-      store.offers.push({
-        key,
-        name,
-        purpose,
-        agent: agent ?? null,
-        template: template ?? null,
-        createdAt: Date.now(),
-        steps: tplSteps?.map((s) => ({ text: s, done: false })),
-        sending: !direct,
-      })
-      await orca.storage.set(k(K_OFFERS), jsonSafe(store.offers))
-      if (x != null && y != null) {
-        store.layout[`offer:${key}`] = { x, y }
-        await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
+      if (tplSteps?.length) {
+        store.stepLists[`bot:${botName}`] = tplSteps.map((s) => ({ text: s, done: false }))
+        await orca.storage.set(k(K_STEPS), jsonSafe(store.stepLists))
       }
-      // Remember which template board made this node so that board shows only its own nodes.
-      // 模板板上直接「新建」（没走模板表单）的节点也归属当前板：否则占位被该板过滤，
-      // 画布上永远看不到刚建的节点（线上实测：建卡落在模板板却无节点）。
-      const tplFor = template ? `tpl-${template}` : store.boardId !== MAIN_BOARD_ID ? store.boardId : null
-      if (tplFor) {
-        store.nodeTemplates[`offer:${key}`] = tplFor
-        await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
-      }
-      // 画布创建的节点自动绑定（确认后占位换成真 bot 时绑定关系跟着迁移）。
-      await bindNode(`offer:${key}`, 'canvas')
-      await audit('bot.create-offer', `${botName}（${direct ? '' : '后台代发中，'}等待确认）`)
-      void refresh(true)
-      if (!direct) queueProxy(() => finishOfferSend(boardAtCreate, key, botName, botPurpose, agent, template))
-      return { ok: true, pendingCard: true, key, sending: !direct }
+      await audit('bot.create-official', `${botName}（已拉起官方新建 bot 窗口，等待创建）`)
+      return { ok: true, openedDialog: true }
     }
     if (!projectId) return { ok: false, reason: '请选择项目（Git worktree 需要一个项目）' }
     // 建工作区必须走 CLI：host workspace.create 回 `identity:wt2:…` 命名空间的 id，
@@ -2025,15 +1845,6 @@ function k(base: string): string {
     })
   })
 
-  // Tick a create card's checklist; the ticks live on the offer until Orca's own bot takes over.
-  orca.panels.handle('offer.steps', async ({ key, done }) => {
-    await ensureLoaded()
-    store.offers = store.offers.map((o) =>
-      o.key === key && o.steps ? { ...o, steps: o.steps.map((s, i) => ({ ...s, done: done.includes(i) })) } : o
-    )
-    await orca.storage.set(k(K_OFFERS), jsonSafe(store.offers))
-    return { ok: true }
-  })
 
   // ---- model / effort (Orca exposes these; the panel asks for them) ----
   type ModelRow = { id: string; label?: string; description?: string; isDefault?: boolean; efforts?: { value: string; label: string }[]; effortsKnown?: boolean; defaultEffort?: string }
@@ -2230,38 +2041,65 @@ function k(base: string): string {
     return { ok: true, id }
   })
 
-  // Drop a flow template: one create card per member, laid out in a grid around the drop point.
+  // Drop a flow template: existing bots land on the grid immediately (bound + placed); missing
+  // bots go through the SAME official-dialog path as node.create — but the official window is
+  // one-at-a-time human confirmation, so only the first missing member's dialog is opened and
+  // the rest are returned for the person to repeat (the canvas cannot drive N confirm dialogs).
   orca.panels.handle('flow.drop', async ({ id, x, y }) => {
     await ensureLoaded()
-    const flow = store.flows.find((f) => f.id === id) ?? store.groups.map(groupAsFlow).find((f) => f.id === id)
+    const flow: CanvasTemplate | undefined = store.flows.find((f) => f.id === id) ?? store.groups.map(groupAsFlow).find((f) => f.id === id)
     if (!flow?.members || flow.members.length === 0) return { ok: false, created: 0, reason: '该流程没有可创建的节点' }
-    const boardAtCreate = store.boardId
-    let created = 0
-    // 整组占位先落画布（秒回）：直连被拒的成员挂 sending 态，代发链排队后台跑
-    // （逐个成员等 send→wait→转写会把放下拖到几十秒），成功/失败各自收尾推送。
+    const bots = await testHooks.deps.botList()
+    const alive = new Set((bots ?? []).map((b) => b.name))
+    let placed = 0
+    const missing: string[] = []
     for (let i = 0; i < flow.members.length; i++) {
-      const member = flow.members[i]
-      const key = `of_${Date.now().toString(36)}_${i}`
+      const member: FlowMember = flow.members[i]
+      const spot = { x: x + (i % 3) * 260, y: y + Math.floor(i / 3) * 170 }
       const purpose = member.purpose ?? flow.purpose
-      const args = ['bot', 'create', '--offer', '--name', member.name, '--purpose', purpose]
-      if (member.agent) args.push('--agent', member.agent)
-      const r = await testHooks.deps.run<Record<string, unknown>>(args, 20_000)
-      if (!r.ok && !/from a bot's chat/i.test(r.message ?? '')) continue // 硬失败才跳过该成员
-      const direct = r.ok
-      // 每个成员发出后立刻落盘：攒到最后批量写会被并发的复核/加载轮覆盖丢成员（实测丢过第一个成员）。
-      store.offers.push({ key, name: member.name, purpose, agent: member.agent ?? null, createdAt: Date.now(), sending: !direct })
-      store.layout[`offer:${key}`] = { x: x + (i % 3) * 260, y: y + Math.floor(i / 3) * 170 }
-      await orca.storage.set(k(K_OFFERS), jsonSafe(store.offers))
-      await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
-      // 画布放下的流程成员同样自动绑定。
-      await bindNode(`offer:${key}`, 'canvas')
-      if (!direct) queueProxy(() => finishOfferSend(boardAtCreate, key, member.name, purpose, member.agent ?? undefined, undefined))
-      created++
+      if (alive.has(member.name)) {
+        // 已存在的 bot：直接接入画布并按网格摆位（它的节点本就来自 Orca 列表）。
+        const botId = `bot:${member.name}`
+        await bindNode(botId, 'canvas')
+        store.layout[botId] = spot
+        placed++
+      } else {
+        missing.push(member.name)
+      }
     }
-    if (created === 0) return { ok: false, created: 0, reason: '未能发出任何创建卡片，请确认 Orca 正在运行' }
-    await audit('flow.drop', `${flow.name} → ${created} 张创建卡片（借现有 Bot 会话后台代发）`)
+    if (placed > 0) await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
+    let openedDialog = false
+    let dialogReason = ''
+    const registered: string[] = []
+    if (missing.length > 0) {
+      // 官方窗口一次只能确认一个：给首个缺失成员拉窗预填；它的意图记成后，其余成员登记
+      // 待创建意图（同样预置网格落点，用户在窗口里逐个创建后自动上画布）。一窗未开就
+      // 一个意图都不记——没有窗口可确认的"待创建"只会造成幽灵等待。
+      for (let i = 0; i < flow.members.length; i++) {
+        const member = flow.members[i]
+        if (alive.has(member.name)) continue
+        const spot = { x: x + (i % 3) * 260, y: y + Math.floor(i / 3) * 170 }
+        const purpose = member.purpose ?? flow.purpose
+        if (!openedDialog) {
+          const opened = await createBotViaOfficialDialog(member.name, purpose, spot.x, spot.y)
+          if (!opened.ok) {
+            dialogReason = opened.reason ?? '官方新建 bot 窗口未能打开'
+            continue
+          }
+          openedDialog = true
+          registered.push(member.name)
+        } else {
+          await registerPendingBot(member.name, purpose, spot.x, spot.y)
+          registered.push(member.name)
+        }
+      }
+    }
+    if (placed === 0 && registered.length === 0) {
+      return { ok: false, created: 0, reason: dialogReason || '未能创建任何节点：确认 Orca 侧边栏 Bots 区可见后重试' }
+    }
+    await audit('flow.drop', `${flow.name} → ${placed} 个已接入${registered.length ? `，${registered.length} 个待创建（官方窗口逐个确认）` : ''}`)
     void refresh(true)
-    return { ok: true, created, sending: true }
+    return { ok: true, created: placed + registered.length, openedDialog, missing: registered, reason: dialogReason || undefined }
   })
 
   function groupAsFlow(g: CanvasGroup): CanvasTemplate {
@@ -2383,10 +2221,7 @@ function k(base: string): string {
   orca.panels.handle('canvas.patch', async ({ layout, edges, groups }) => {
     await ensureLoaded()
     if (layout) {
-      // 面板整表回写时剪掉已不存在的 offer 坐标：面板内存里可能还留着被复核撤掉的占位,
-      // 不剪的话幽灵坐标会重新写回存储（实测 offer:of_myahuzw7 复活）。
-      const offerKeys = new Set(store.offers.map((o) => `offer:${o.key}`))
-      store.layout = Object.fromEntries(Object.entries(layout).filter(([id]) => !id.startsWith('offer:') || offerKeys.has(id)))
+      store.layout = layout
       await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
     }
     if (edges) {
@@ -2436,21 +2271,24 @@ function k(base: string): string {
   void syncBotAvatars().catch(() => undefined)
   // Unref'd so the poll never keeps a test process alive.
   setInterval(() => void syncBotAvatars().catch(() => undefined), 30_000).unref?.()
-  // 代发建卡的"慢死"复核：真机实测坏会话的 error 晚 30 秒+ 才落账，收单时的同步
-  // 核验分辨不了排队与慢死——这里独立 20 秒一轮，用 wait 回执/转写把死会话揪出来。
-  recheckHooks = {
-    board: (boardId) => (boardId === MAIN_BOARD_ID
-      // 主画布永远走内存：worker 刚起时 store.loaded 还是 false（没跑过 build），
-      // 但主画布的存储键就是平铺键——不等加载完成也绝不能对平铺键做读改写，
-      // 否则会覆盖 flow.create/flow.drop 正攒着未落盘的推送。
-      ? { offers: store.offers, layout: store.layout, bindings: store.bindings, templates: store.nodeTemplates }
-      : store.loaded && store.boardId === boardId
-        ? { offers: store.offers, layout: store.layout, bindings: store.bindings, templates: store.nodeTemplates }
-        : null),
-    persistBindings,
-    onTouched: () => void refresh(true),
+  // 待创建 bot 的看守回调：bot 在官方窗口被创建出来后返回 true（build 顺带销意图），
+  // 意图清空同样返回 true（撤表）。
+  pendingWatcherTick = async () => {
+    if (await prunePending()) await refresh(true)
+    if (store.pending.length === 0) return true
+    const bots = await testHooks.deps.botList()
+    if (!bots) return false
+    if (!store.pending.some((p) => bots.some((b) => b.name === p.name))) return false
+    await refresh(true)
+    return store.pending.length === 0
   }
-  setInterval(() => void proxyRecheckPass(recheckHooks).catch(() => undefined), 20_000).unref?.()
+  // 上一次会话没跑完的待创建意图（worker 中途被卸）：这里补看一次，已存在的立即接入。
+  void (async () => {
+    if (store.pending.length === 0) return
+    const bots = await testHooks.deps.botList()
+    if (bots && store.pending.some((p) => bots.some((b) => b.name === p.name))) await refresh(true)
+    else ensurePendingWatcher()
+  })().catch(() => undefined)
 
   // First paint: warm the snapshot so the panel's first request answers fast.
   void refresh(false).catch((error) => orca.log(`first refresh failed: ${errorMessage(error)}`))
@@ -2458,7 +2296,9 @@ function k(base: string): string {
 
 /** Orca awaits this (≤2s) before unloading the worker: never leave its sidebars hidden. */
 export async function deactivate(): Promise<void> {
-  recheckHooks = null
+  clearInterval(pendingTimer)
+  pendingTimer = null
+  pendingWatcherTick = null
   const orca = workerApi
   const restore = [...hiddenChrome].reverse()
   hiddenChrome = []
