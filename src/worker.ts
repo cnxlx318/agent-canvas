@@ -909,8 +909,14 @@ function k(base: string): string {
       const boundFor = store.bindings ?? {}
       let edgesMoved = false
       let tplTouched = false
+      let stepsTouched = false
       for (const p of pendingAlive) {
-        const botId = `bot:${p.name}`
+        // 有家目录的 Bot，画布节点其实是它的工作区（id=folder:…，buildScene 里 bot:<名>
+        // 只给没有家目录的 Bot 建节点）。预置必须直接搬到真 id 上：搬到 bot:<名> 的话，
+        // 模板归属进不了模板板过滤器（节点建好当轮就被滤掉，实测「测试」建完哪块板都不
+        // 显示），清单一落盘就对不上号。
+        const ghost = `bot:${p.name}`
+        const botId = (ps ?? []).find((w) => w.botHome && w.bot === p.name)?.worktreeId ?? ghost
         const pendingId = `pending:${p.key}`
         // 兼容旧代发的占位 id：0.1.87 前留下的 offer: 意图/坐标/连线一并治愈迁移。
         const legacyId = `offer:${p.key}`
@@ -936,7 +942,21 @@ function k(base: string): string {
             edgesMoved = true
           }
         }
-        const tpl = store.nodeTemplates[pendingId] ?? store.nodeTemplates[legacyId]
+        let tpl = store.nodeTemplates[pendingId] ?? store.nodeTemplates[legacyId]
+        // node.create 按名字预写的清单/模板归属挂在 bot:<名> 上——Bot 有家目录时那也是
+        // 幽灵键，一并搬到真 id，不然进度条和模板板归属都找不到节点。
+        if (botId !== ghost) {
+          if (store.nodeTemplates[ghost] != null) {
+            tpl = tpl ?? store.nodeTemplates[ghost]
+            tplTouched = true // 就算真 id 已有归属，孤儿键本身也要落盘删掉
+          }
+          if (store.stepLists[ghost]?.length) {
+            if (store.stepLists[botId] == null) store.stepLists[botId] = store.stepLists[ghost]
+            stepsTouched = true
+          }
+          delete store.stepLists[ghost]
+          delete store.nodeTemplates[ghost]
+        }
         if (tpl && store.nodeTemplates[botId] == null) {
           store.nodeTemplates[botId] = tpl
           tplTouched = true
@@ -953,9 +973,38 @@ function k(base: string): string {
         await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
       }
       if (tplTouched) await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
+      if (stepsTouched) await orca.storage.set(k(K_STEPS), jsonSafe(store.stepLists))
       store.bindings = boundFor
       await persistBindings()
       void audit('bot.created', pendingAlive.map((p) => p.name).join('、') + '（官方窗口创建完成，已接入画布）')
+    }
+
+    // 幽灵键治愈（必须在 buildScene 之前）：有家目录的 Bot，画布节点其实是它的工作区
+    //（id=folder:…），而旧版本的迁移/预写把模板归属和清单挂在 bot:<名> 上——那个 id 对
+    // 有家目录的 Bot 根本不存在节点。buildScene 按真 id 查 template，孤儿键永远配不上 →
+    // 模板板上刚建好的节点当轮就被板过滤器杀掉（实测：「测试」在官方窗口建好、审计也写了
+    // bot.created，两块板却都不显示）。搬回真 id 再建场景，这一轮就能显示。
+    {
+      let ghostTplFixed = false
+      let ghostStepsFixed = false
+      for (const bot of bots ?? []) {
+        const ghost = `bot:${bot.name}`
+        if (store.nodeTemplates[ghost] == null && !store.stepLists[ghost]?.length) continue
+        const home = (ps ?? []).find((w) => w.botHome && w.bot === bot.name)?.worktreeId
+        if (!home) continue
+        if (store.nodeTemplates[ghost] != null) {
+          if (store.nodeTemplates[home] == null) store.nodeTemplates[home] = store.nodeTemplates[ghost]
+          delete store.nodeTemplates[ghost]
+          ghostTplFixed = true
+        }
+        if (store.stepLists[ghost]?.length) {
+          if (store.stepLists[home] == null) store.stepLists[home] = store.stepLists[ghost]
+          delete store.stepLists[ghost]
+          ghostStepsFixed = true
+        }
+      }
+      if (ghostTplFixed) await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
+      if (ghostStepsFixed) await orca.storage.set(k(K_STEPS), jsonSafe(store.stepLists))
     }
 
     const snapshot = buildScene({

@@ -387,6 +387,78 @@ test('with the official window already open, the hot path still refuses a second
   await worker.deactivate()
 })
 
+test('a bot created from a template board shows up on that board: presets ride onto its home worktree id', async () => {
+  // 有家目录的 Bot，画布节点 id 是它的工作区（folder:…）而不是 bot:<名>。迁移/预写要是
+  // 把绑定·落点·模板归属记在 bot:<名> 上，模板板过滤器（n.template === 板id）当轮就把
+  // 节点杀掉，主板上又因为没有绑定记录——实测「测试」建完哪块板都不显示。
+  fixture()
+  guiStub()
+  const dir = mkdtempSync(join(tmpdir(), 'canvas-bot-board-'))
+  try {
+    main.testHooks.deps.botList = async () => [{ id: 'b1', name: '审查员', agent: 'claude' }]
+    main.testHooks.deps.worktreePs = async () => [
+      { worktreeId: 'wt-1', hostId: 'local', displayName: '上游任务', agents: [] },
+    ]
+    const worker = await mountWorker(main, {
+      host: mockHost({
+        storage: { layout: {}, edges: [], groups: [], pendingBots: [], audit: [], flows: [] },
+        settings: { notifyOnAttention: false },
+        results: { ...workspacesAt(dir), 'editor.open': { opened: true } },
+      }),
+    })
+    assert.equal((await worker.request('canvas.openBoard', { fileName: '模板-我的.agentcanvas', boardId: 'tpl-user:mine' })).ok, true)
+    assert.equal((await worker.request('node.create', { kind: 'bot', x: 40, y: 50 })).ok, true)
+    // 人在官方窗口里建好「测试」：它带着家目录工作区出现（真实 Orca 就是这样的形状）。
+    main.testHooks.deps.botList = async () => [
+      { id: 'b1', name: '审查员', agent: 'claude' },
+      { id: 'b2', name: '测试', agent: 'claude' },
+    ]
+    main.testHooks.deps.worktreePs = async () => [
+      { worktreeId: 'wt-1', hostId: 'local', displayName: '上游任务', agents: [] },
+      { worktreeId: 'folder:home-1', hostId: 'local', bot: '测试', botHome: true, displayName: '测试', agents: [] },
+    ]
+    const onBoard = await state(worker, 'tpl-user:mine')
+    assert.ok(onBoard.snapshot.nodes.some((n) => n.id === 'folder:home-1'), '模板板上必须看得见刚建的 Bot 节点')
+    assert.deepEqual(onBoard.layout['folder:home-1'], { x: 40, y: 50 }, '落在点「新建」时的坐标')
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('orphan bot:<名> presets left by the old migration heal onto the home worktree id', async () => {
+  // 老版本（0.1.90/0.1.91）已经写坏的存量：模板归属挂在 bot:测试 上，而节点是 folder:home-1。
+  fixture()
+  const dir = mkdtempSync(join(tmpdir(), 'canvas-bot-heal-'))
+  try {
+    main.testHooks.deps.botList = async () => [{ id: 'b1', name: '测试', agent: 'claude' }]
+    main.testHooks.deps.worktreePs = async () => [
+      { worktreeId: 'folder:home-1', hostId: 'local', bot: '测试', botHome: true, displayName: '测试', agents: [] },
+    ]
+    const h = mockHost({
+      storage: {
+        layout: { 'folder:home-1': { x: 348, y: 313 } },
+        edges: [], groups: [], pendingBots: [], audit: [], flows: [],
+        nodeBindings: { 'folder:home-1': 'canvas' },
+        nodeTemplates: { 'bot:测试': 'tpl-user:myburzc3' },
+        // 清单键按板命名空间读（k(K_STEPS)）：node.create 当年就是这么写进去的。
+        'tpl-user:myburzc3:steps': { 'bot:测试': [{ text: '步骤一', done: false }] },
+      },
+      settings: { notifyOnAttention: false },
+      results: { ...workspacesAt(dir), 'editor.open': { opened: true } },
+    })
+    const worker = await mountWorker(main, { host: h })
+    await worker.request('canvas.openBoard', { fileName: '模板-我的.agentcanvas', boardId: 'tpl-user:myburzc3' })
+    const st = await state(worker, 'tpl-user:myburzc3')
+    assert.ok(st.snapshot.nodes.some((n) => n.id === 'folder:home-1'), '孤儿归属治愈后节点回到模板板')
+    assert.equal((st.snapshot.nodes.find((n) => n.id === 'folder:home-1')?.steps ?? [])[0]?.text, '步骤一', '清单也搬回来了')
+    assert.deepEqual(h.data().storage.nodeTemplates, { 'folder:home-1': 'tpl-user:myburzc3' }, '孤儿键落盘删掉')
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('blind intent: the drag-line rides onto the claimed bot, and expiring forgets the spot', async () => {
   fixture()
   const gui = guiStub()

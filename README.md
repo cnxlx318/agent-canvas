@@ -210,7 +210,7 @@ customize/more/…`），可见性、设置键、点击动作三张表都写死�
 ```bash
 cd <插件目录>
 npx -y -p typescript@5.6 tsc -p .          # 类型检查，应无输出退出 0
-orca plugin test . --json                   # worker 测试：38 pass
+orca plugin test . --json                   # worker 测试：40 pass
 orca plugin validate . --json               # 清单校验：valid true
 orca plugin check . --json                  # 装载检查：errors []
 ```
