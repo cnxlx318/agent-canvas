@@ -317,6 +317,7 @@ test('「创建全新 Bot」opens the official window with no prefill and claims
   await worker.deactivate()
 })
 
+let stubRef: unknown = null
 test('the second official window skips the full tree read: the ＋ index rides hot from the first', async () => {
   fixture()
   const gui = guiStub()
@@ -345,6 +346,49 @@ test('the second official window skips the full tree read: the ＋ index rides h
   assert.equal(gui.scopedReads(), 1, '热路只花一次定向读验身')
   assert.deepEqual(gui.takeover(), [], '热路同样不许抢前台')
   await worker.deactivate()
+})
+
+test('opening the create card primes the hot index, so even the first click skips the tree', async () => {
+  fixture()
+  const gui = guiStub()
+  stubRef = main.testHooks.deps.run
+  main.testHooks.deps.botList = async () => [{ id: 'b1', name: '审查员', agent: 'claude' }]
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  // 卡片一打开就拉名册（panel/ui.js 的 canvas.catalog）——同一刻后台预热 ＋ 索引。
+  await worker.request('canvas.catalog', {})
+  await main.testHooks.waitGuiChain()
+  console.log('DBG prime calls=', JSON.stringify(gui.calls.map((a) => a.slice(1, 2))), 'own?', main.testHooks.deps.run === stubRef)
+  assert.equal(gui.fullReads(), 1, '预读读了一次全树')
+  assert.equal(gui.calls.some((a) => a[1] === 'perform-secondary-action'), false, '预热只许读树，不许碰任何控件')
+  assert.equal(gui.calls.some((a) => a[1] === 'press-key'), false, '预热不许按键')
+  // 用户挑完选项点「创建全新 Bot」：直接热路，不再现场遍历。
+  const created = await worker.request('node.create', { kind: 'bot', x: 10, y: 10 })
+  assert.equal(created.ok, true, String(created.reason))
+  assert.equal(gui.fullReads(), 1, '预热命中后一次多余的全树都不读')
+  assert.ok(gui.calls.at(-1)?.[1] === 'click' && gui.expanded(), '直接 Expand → 点')
+  await worker.deactivate()
+})
+
+test('the hot index survives a worker restart: it comes back from storage and still verifies', async () => {
+  fixture()
+  const gui = guiStub()
+  main.testHooks.deps.botList = async () => [{ id: 'b1', name: '审查员', agent: 'claude' }]
+  const h = host()
+  const w1 = await mountWorker(main, { host: h })
+  await state(w1)
+  assert.equal((await w1.request('node.create', { kind: 'bot', x: 1, y: 1 })).ok, true)
+  assert.equal(gui.fullReads(), 1, '第一次冷路')
+  gui.closeDialog() // 人在官方窗口点完创建收窗；重启后 ＋ 又可读
+  await w1.deactivate()
+  // 重启（新 worker 挂同一份存储）：索引从 storage 复活，第一次开窗照样热。
+  main.testHooks.resetCaches()
+  const mark = gui.calls.length
+  const w2 = await mountWorker(main, { host: h })
+  assert.equal((await w2.request('node.create', { kind: 'bot', x: 2, y: 2 })).ok, true)
+  assert.ok(gui.calls[mark]?.includes('--element-index'), `重启后首开就该验身热路，实际 ${gui.seqFrom(mark)[0]}`)
+  assert.equal(gui.seqFrom(mark).filter((c) => c === 'get-app-state').length, 1, '只有验身那一次读')
+  await w2.deactivate()
 })
 
 test('a stale hot index falls back to the full tree instead of clicking the wrong control', async () => {

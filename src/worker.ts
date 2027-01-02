@@ -205,19 +205,35 @@ function guiLineIdx(tree: string, labels: string[], roleWords?: string[]): numbe
   return null
 }
 
-/** 官方窗口链的 `--session` 命名空间**固定一个**，不是一次链一个：`--element-index`
- *  解析的是该命名空间里最近一次快照缓存的 UIA 元素（实测：新命名空间直接报
- *  "needs a get-app-state snapshot of this app/window first"），固定下来后本模块才能把
- *  ＋ 钮的索引攒成热缓存，下次开窗口时跳过那 2.5~3.5s 的全树读取（见 guiWarm）。
- *  实测同一命名空间里索引跨 6s 仍指向同一控件；而界面大改后缓存元素会失效，所以热路
- *  一律先做一次 0.27s 的定向读验明标签，对不上就回退全树冷路。 */
-const GUI_SID = `cnxl-canvas-${Date.now().toString(36)}`
-
-/** ＋ 钮索引的热缓存：只活在进程里（重启即失，第一次开窗照旧冷路），不进 storage——
- *  它是界面坐标不是数据。实测同一命名空间里这个索引扛得住开合一轮和 6s 闲置；界面大改
- *  后会漂到别的控件上，所以热路动手前必做一次定向读验明标签，对不上就回退冷路（=0.1.90
- *  的老路，慢但稳），绝不拿着没验过的索引点。 */
+/** 官方窗口链的 `--session` 命名空间**固定一个、且跨重启恒定**：`--element-index` 解析的
+ *  是该命名空间在 **Orca 宿主侧**缓存的 UIA 元素（实测：新命名空间直接报
+ *  "needs a get-app-state snapshot of this app/window first"；而换一个 CLI 进程、同命名
+ *  空间，0.30s 定向读照样命中——快照活在宿主里，不随 worker/CLI 进程死）。命名空间恒定
+ *  + 索引写进 storage（guiPlusIdx），worker 重启后第一次开窗也走热路（0.1.91 之前重启
+ *  必然冷一次）。索引会随界面重排漂移，所以热路动手前必做一次 0.27s 定向读验明标签，
+ *  对不上就回退全树冷路——绝不拿没验过的索引点。 */
+const GUI_SID = 'cnxl-agent-canvas-gui'
+/** ＋ 钮索引的热缓存（内存镜像；storage 里的 guiPlusIdx 是它的持久体，见上）。 */
 let guiWarmPlus: number | null = null
+/** 从 storage 复活热缓存（只在 GUI 操作真要用的时候、且内存里还没有时读一次；不放
+ *  ensureLoaded——那里每次刷新都会跑，会把上一个 worker 会话存的索引漏进下一个会话）。
+ *  GUI_SID 恒定 → 宿主侧的 UIA 快照跨 worker 重启仍可定向读（实测 0.30s 命中），
+ *  所以插件重启/更新后的第一次开窗也不用冷读。 */
+async function restoreGuiPlus(): Promise<void> {
+  if (guiWarmPlus != null) return
+  try {
+    const warm = await workerApi?.storage.get('guiPlusIdx')
+    if (typeof warm === 'number' && Number.isInteger(warm) && warm >= 0) guiWarmPlus = warm
+  } catch { /* 读不到就走冷路 */ }
+}
+/** 索引落盘（全局键，不进板的命名空间——它是界面坐标不是画布数据）。失败无所谓：
+ *  丢了只退回"worker 启动后第一次冷路"，不影响正确性。 */
+async function saveGuiPlus(idx: number): Promise<void> {
+  guiWarmPlus = idx
+  try {
+    await workerApi?.storage.set('guiPlusIdx', idx)
+  } catch { /* 尽力而为 */ }
+}
 /** 定向读一个缓存元素（实测 0.26~0.32s，对比全树 2.5~3.5s）。索引已失效、命名空间没
  *  有快照、或 ＋ 被模态窗挡住时返回 null——热路把它当"缓存不可信"的信号用。 */
 async function guiReadElement(index: number): Promise<string | null> {
@@ -255,6 +271,21 @@ async function guiEscape(sid: string): Promise<void> {
   await guiRun(['computer', 'press-key', '--app', 'Orca', '--session', sid, '--key', 'Escape', '--no-screenshot'])
 }
 
+/** 后台预热身：新建卡一打开（canvas.catalog 被调用）就把 ＋ 索引读出来存好——用户挑
+ *  Bot/挪鼠标的这几秒足够读完，点「创建全新 Bot」时直接热路。只读树不动任何控件，
+ *  排队走 queueGui：用户手快时创建链排在预读后面，总耗时=预读+Expand+点，不比冷路慢。 */
+function guiPrime(): void {
+  void queueGui(async () => {
+    await restoreGuiPlus()
+    if (guiWarmPlus != null) return
+    const L = guiLabelCandidates()
+    const { err, tree } = await guiRun(['computer', 'get-app-state', '--app', 'Orca', '--session', GUI_SID, '--max-elements', '6000', '--no-screenshot'], 30_000)
+    if (err || !tree) return
+    const plus = guiLineIdx(tree, L.createMenu)
+    if (plus != null && guiLineIdx(tree, L.dialog, ['对话框', 'dialog']) == null) await saveGuiPlus(plus)
+  }).catch(() => undefined)
+}
+
 /** 拉起官方「新建 bot」窗口，到此为止：名称/职责/机器/智能体/「创建」全归官方窗口。
  *  只用控件自带的 Expand/Invoke 模式，绝不带 `--restore-window`、绝不用 `type-text`
  *  （见模块顶部取证的两个"绝不"）。
@@ -267,6 +298,7 @@ async function openOfficialBotDialog(name: string, purpose: string): Promise<{ o
   const L = guiLabelCandidates()
   const fail = (reason: string) => ({ ok: false as const, reason })
   const sid = GUI_SID
+  await restoreGuiPlus()
   let plus: number | null = null
   if (guiWarmPlus != null) {
     // 热路验身（实测 4/4 轮开合后索引仍在、标签仍对）：定向读回的元素子树里没有 ＋ 的
@@ -281,7 +313,7 @@ async function openOfficialBotDialog(name: string, purpose: string): Promise<{ o
     if (guiLineIdx(first.tree, L.dialog, ['对话框', 'dialog']) != null) return fail('Orca 已经开着一个「新建 bot」窗口：先完成或关闭它再试')
     plus = guiLineIdx(first.tree, L.createMenu)
     if (plus == null) return fail('没找到侧边栏 Bots 区的「新建 bot」按钮（侧边栏可能被折叠）')
-    guiWarmPlus = plus
+    await saveGuiPlus(plus)
   }
   // ＋ 是 ExpandCollapse 控件：走它自带的 Expand 辅助动作开菜单（实测有效）。
   const expanded = await guiRun(['computer', 'perform-secondary-action', '--app', 'Orca', '--session', sid, '--element-index', String(plus), '--action', 'Expand', '--no-screenshot'])
@@ -293,7 +325,7 @@ async function openOfficialBotDialog(name: string, purpose: string): Promise<{ o
       const first = await guiRun(['computer', 'get-app-state', '--app', 'Orca', '--session', sid, '--max-elements', '6000', '--no-screenshot'], 30_000)
       plus = first.err || !first.tree ? null : guiLineIdx(first.tree, L.createMenu)
       if (plus == null) return fail(`展开「新建 bot」菜单失败：${expanded.err}`)
-      guiWarmPlus = plus
+      await saveGuiPlus(plus)
       const retry = await guiRun(['computer', 'perform-secondary-action', '--app', 'Orca', '--session', sid, '--element-index', String(plus), '--action', 'Expand', '--no-screenshot'])
       if (retry.err) return fail(`展开「新建 bot」菜单失败：${retry.err}`)
       return openMenuAndFill(sid, L, retry, name, purpose)
@@ -355,7 +387,8 @@ async function guiChainIdle(): Promise<void> {
 }
 
 /** 待创建 bot 的看守：官方窗口里出现同名 bot 就重建画布（build 负责迁移绑定/布局）。
- *  main() 装填 tick 回调（它要读 main 作用域的 store/refresh）；deactivate 撤表。 */
+ *  2s 一轮（一轮只花一次 `bot list`，实测 0.13s）：人从点「创建」到看见节点的等待
+ *  由 ≤5s 压到 ≤2s。main() 装填 tick 回调（它要读 main 作用域的 store/refresh）；deactivate 撤表。 */
 let pendingTimer: CanvasInterval | null = null
 let pendingWatcherTick: (() => Promise<boolean>) | null = null
 function ensurePendingWatcher(): void {
@@ -366,7 +399,7 @@ function ensurePendingWatcher(): void {
       clearInterval(pendingTimer)
       pendingTimer = null
     })().catch(() => undefined)
-  }, 5_000)
+  }, 2_000)
   pendingTimer.unref?.()
 }
 
@@ -2048,6 +2081,9 @@ function k(base: string): string {
    *  要显式接入（node.bind）才出现。读的是 Orca 实时数据，不是画布节点列表。 */
   orca.panels.handle('canvas.catalog', async () => {
     await ensureLoaded()
+    // 新建卡正在打开：后台把 ＋ 索引预热好（见 guiPrime），用户挑选项的功夫读完树，
+    // 点「创建全新 Bot」就不用现场遍历了。不 await——名册不能被一次树读拖慢。
+    guiPrime()
     const bound = store.bindings ?? {}
     // 三路数据互不依赖：串行实测 ~1.1s（botList 158ms + listSessions + worktree ps 240ms
     // 各自都要起 Orca 连接），并行后一个 round-trip。
