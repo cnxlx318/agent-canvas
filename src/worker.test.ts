@@ -251,6 +251,74 @@ test('bot creation opens the official dialog prefilled in the background and nev
   await worker.deactivate()
 })
 
+test('「创建全新 Bot」opens the official window with no prefill and claims the bot that appears', async () => {
+  fixture()
+  const gui = guiStub()
+  main.testHooks.deps.botList = async () => [{ id: 'b1', name: '审查员', agent: 'claude' }]
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  // 画布一个字段都不填：只有落点。
+  const created = await worker.request('node.create', { kind: 'bot', x: 30, y: 60 })
+  assert.equal(created.ok, true, `盲开官方窗口必须成功，实际: ${created.reason}`)
+  assert.equal(created.openedDialog, true)
+  assert.ok(gui.expanded(), '展开侧边栏 Bots 的 ＋')
+  assert.ok(gui.clicked('37'), '点菜单项「新建 bot」')
+  assert.equal(gui.prefilled(), '', '不预填名称')
+  assert.equal(gui.purpose(), '', '不预填职责')
+  assert.deepEqual(gui.takeover(), [], '全程不得抢前台')
+  assert.ok(!gui.clicked('53'), '绝不代点「创建」')
+  // 省掉两次 SetValue 之后，顺利路径就剩 3 次调用（实测 2.0+0.8+1.5 ≈ 4.3s）。
+  assert.deepEqual(
+    gui.calls.filter((a) => a[0] === 'computer').map((a) => a.slice(1, 2).join('')),
+    ['get-app-state', 'perform-secondary-action', 'click'],
+    `盲开的调用序列：${gui.calls.map((a) => a.slice(1, 2).join('')).join(' → ')}`
+  )
+  const before = await state(worker)
+  assert.ok(before.snapshot.nodes.every((n) => !n.id.startsWith('pending:') && n.bot !== '我自己取的名'), '窗口没点创建前不该冒出 Bot 或幽灵节点')
+  // 人在窗口里随手起了个名字并点创建：画布按"开窗基线之外的新名字"认领它。
+  main.testHooks.deps.botList = async () => [
+    { id: 'b1', name: '审查员', agent: 'claude' },
+    { id: 'b2', name: '我自己取的名', agent: 'omp' },
+  ]
+  const after = await state(worker)
+  assert.ok(after.snapshot.nodes.some((n) => n.id === 'bot:我自己取的名'), '按基线认领新建的那只')
+  assert.deepEqual(after.layout['bot:我自己取的名'], { x: 30, y: 60 }, '落在点新建时的坐标')
+  await worker.deactivate()
+})
+
+test('blind intent: the drag-line rides onto the claimed bot, and expiring forgets the spot', async () => {
+  fixture()
+  const gui = guiStub()
+  main.testHooks.deps.botList = async () => [{ id: 'b1', name: '审查员', agent: 'claude' }]
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  const created = await worker.request('node.create', { kind: 'bot', x: 400, y: 50, from: 'wt-1' })
+  assert.equal(created.ok, true, String(created.reason))
+  main.testHooks.deps.botList = async () => [
+    { id: 'b1', name: '审查员', agent: 'claude' },
+    { id: 'b2', name: '新来的', agent: 'omp' },
+  ]
+  const after = await state(worker)
+  const edge = after.snapshot.edges.find((e) => e.to === 'bot:新来的')
+  assert.equal(edge?.from, 'wt-1', '源节点→盲开意图的连线，认领后改挂真节点')
+  assert.ok(after.snapshot.edges.every((e) => !e.from.startsWith('pending:') && !e.to.startsWith('pending:')), '不该留 pending: 端点')
+  await worker.deactivate()
+
+  // 放弃创建（关了窗口）：30 分钟后盲开意图连同落点/连线一起被忘掉。
+  const h = host({
+    pendingBots: [{ key: 'pb_blind', seen: ['审查员'], x: 10, y: 20, createdAt: Date.now() - 3_600_000 }],
+    layout: { 'pending:pb_blind': { x: 10, y: 20 } },
+    nodeBindings: { 'pending:pb_blind': 'canvas' },
+    edges: [{ id: 'manual:wt-1->pending:pb_blind', from: 'wt-1', to: 'pending:pb_blind', kind: 'manual', builtin: false }],
+  })
+  const w2 = await mountWorker(main, { host: h })
+  const st = await state(w2)
+  assert.deepEqual(h.data().storage.pendingBots, [], '过期盲开意图清出存储')
+  assert.equal(st.layout['pending:pb_blind'], undefined, '过期落点忘掉')
+  assert.ok(st.snapshot.edges.every((e) => !e.to.startsWith('pending:')), '过期意图的悬空连线被割掉')
+  await w2.deactivate()
+})
+
 test('drag-line-to-create keeps the edge: it rides the pending intent onto the real bot', async () => {
   fixture()
   guiStub()

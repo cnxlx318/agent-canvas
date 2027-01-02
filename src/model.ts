@@ -119,16 +119,22 @@ export type CanvasTemplate = {
   flowEdges?: { from: number; to: number }[] // indices into members
 }
 
-/** 画布发起的 Bot 创建意图：官方「新建 bot」窗口由 worker 自动打开并预填（宿主只让
- *  官方 UI 建 bot），窗口里点了「创建」真 bot 出现后，这条意图消失、绑定/布局/清单
- *  跟着迁移到真节点上。 */
+/** 画布发起的 Bot 创建意图：官方「新建 bot」窗口由 worker 自动打开（宿主只让官方 UI 建
+ *  bot），窗口里点了「创建」真 bot 出现后，这条意图消失、绑定/布局/清单
+ *  跟着迁移到真节点上。两种形态：
+ *  · 带名字的（模板/复制/流程放下）——官方窗预填该名字，落点预置在 bot:<名> 上；
+ *  · 盲开的（「创建全新 Bot」，画布一个字段都不填）——name 为空，靠 `seen`（开窗那一刻
+ *    Orca 已有的 bot 名单）认账：名单外新出现的那只就是刚建的；落点/拖线/模板归属/清单
+ *    暂记在意图自己的 key 上（pending:<key>），认领后统一迁到 bot:<新名>。 */
 export type PendingBot = {
   key: string
-  name: string
-  purpose: string
+  name?: string
+  purpose?: string
   agent?: string | null
   template?: string | null
   steps?: StepItem[]
+  /** 盲开意图：开窗时 Orca 已有的 bot 名基线，名单外新出现的那只即所建。 */
+  seen?: string[]
   createdAt: number
 }
 

@@ -1707,8 +1707,26 @@ function nextFreeSpot(p) {
 }
 
 // ---------- create dialog (doc P1-8: same fields as Orca's own create flow) ----------
-/** `kind` preselects the segment (menu 新建 Bot/Git 任务); `prefill` fills name+purpose (复制节点). */
+/** 「创建全新 Bot」：Orca 表单/接口都造不出 bot，官方「新建 bot」窗口是唯一入口——
+ *  所以这一路彻底跳过本面板：点了就直接让 worker 拉官方窗（少两次 worker 往返 + 一次
+ *  无障碍链的表单开销），画布只在后台记下落点/连线意图。名称、职责、机器、智能体、
+ *  「创建」全部归官方窗口（权责分离）。 */
+export async function openOfficialBot(at, linkFrom) {
+  const positions = at ?? nextFreeSpot({ x: (-cam.x + window.innerWidth / 2) / cam.scale, y: (-cam.y + window.innerHeight / 2) / cam.scale })
+  const answer = await ask('node.create', { kind: 'bot', x: positions.x, y: positions.y, ...(linkFrom ? { from: linkFrom } : {}) })
+  if (answer?.ok) {
+    toast(view.t('botOfficialOpened'))
+    void window.__canvasRefresh?.()
+  } else if (answer?.reason) {
+    toast(String(answer.reason), true)
+  }
+}
+
+/** 新建/接入表单。`kind` 预选分段（菜单 新建 Bot/Git 任务）；`prefill` 带名称+职责（复制节点）。 */
 export async function openCreate(template, at, kind, prefill, linkFrom) {
+  // 纯"新建一只 Bot"（没有名字可带）不必绕这个表单：直接拉官方窗（见 openOfficialBot）。
+  // 带名字/职责的（模板单节点、复制节点）仍走本表单的 node.create，worker 会预填官方窗。
+  if (kind === 'bot' && !prefill?.name && !template?.name) return openOfficialBot(at, linkFrom)
   const modal = $('modal')
   const card = $('modalCard')
   modal.hidden = false
@@ -1716,8 +1734,6 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
   // 面（实测：两 Bot 同坐标，后建的"凭空消失"）。往右下步进躲开已有节点。
   const positions = at ?? nextFreeSpot({ x: (-cam.x + window.innerWidth / 2) / cam.scale, y: (-cam.y + window.innerHeight / 2) / cam.scale })
   // The agent list is read live so a newly installed agent shows up here too (Orca's own rule).
-  // 目录与 Agent 清单互不依赖：并行拉（串行两次 worker 往返 ~1.6s，是"点新建半天才出表单"
-  // 的大头），表单先渲染、Bot 下拉稍后填。
   const installedR = ask('agent.installed', {})
   const catalogR = ask('canvas.catalog', {})
   const installed = await installedR
@@ -1730,17 +1746,10 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
       <button data-kind="project" aria-pressed="false">${esc(view.t('kindProject'))}</button>
       <button data-kind="chat" aria-pressed="false" title="${esc(view.t('kindChatHint'))}">${esc(view.t('kindChat'))}</button>
     </div>
-    <div class="seg" id="botPickSeg" role="group" aria-label="${esc(view.t('botSource'))}">
-      <button data-src="existing" aria-pressed="true">${esc(view.t('pickExisting'))}</button>
-      <button data-src="new" aria-pressed="false">${esc(view.t('pickNew'))}</button>
-    </div>
-    <div id="rowBotPick" hidden>
-      <div class="seg" id="bindScopeSeg" role="group">
-        <button data-scope="unbound" aria-pressed="true">${esc(view.t('bindFilterUnbound'))}</button>
-        <button data-scope="bound" aria-pressed="false">${esc(view.t('bindFilterBound'))}</button>
-      </div>
+    <div id="botPickWrap">
       <label>${esc(view.t('pickBot'))}</label>
       <select id="fBotPick"></select>
+      <p style="color:var(--orca-muted-foreground);font-size:12px">${esc(view.t('botPickHint'))}</p>
     </div>
     <div id="rowName"><label>${esc(view.t('fName'))}</label>
     <input id="fName" value="${esc(prefill?.name ?? (template && !template.members ? template.name : ''))}" /></div>
@@ -1758,18 +1767,22 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
       <label>${esc(view.t('fPath'))}</label>
       <input id="fPath" placeholder="C:\\repos\\my-app" />
     </div>
-    <p id="botHint" style="color:var(--orca-muted-foreground);font-size:12px" hidden>${esc(view.t('botFormHint'))}</p>
     <div class="modal-actions">
       <button class="ghost" id="fCancel">${esc(view.t('cancel'))}</button>
+      <button class="primary" id="fNewBot" hidden>${esc(view.t('newBotOfficial'))}</button>
       <button class="primary" id="fOk">${esc(view.t('create'))}</button>
     </div>`
   kind = kind ?? 'bot'
   const seg = card.querySelectorAll('[data-kind]')
-  // 目录直接读 Orca（canvas.catalog：Bot+会话，带 bound 标记）：绑定模型下未绑定的
-  // Orca 会话不上画布，要在这里选「未绑定」视图接入；「已绑定」视图看已在画布上的。
+  // 接入名册直接读 Orca（canvas.catalog：Bot+会话）：Orca 侧已创建的默认不上画布，在这里
+  // 挑一条接入；已在画布上的也列出并标注，免得用户以为丢了。不再分「未绑定/已绑定」两
+  // 个视图——一屏下拉够长，多一层切换只是多余的一次点击。
   const cat = await catalogR
   if (cat && !cat.ok && cat.reason) toast(String(cat.reason), true)
   const catalog = cat?.ok ? cat : { bots: [], sessions: [] }
+  // 带名字的 Bot 创建（复制节点 prefill.name / 模板单节点 template.name）仍走预填：
+  // 名称/职责两行要看得见，「接入名册」和「创建全新 Bot」反倒多余。
+  const copyBot = kind === 'bot' && Boolean(prefill?.name || template?.name)
   const rows = {
     name: card.querySelector('#rowName'),
     purpose: card.querySelector('#rowPurpose'),
@@ -1777,48 +1790,42 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
     agent: card.querySelector('#rowAgent'),
     project: card.querySelector('#projRow'),
     path: card.querySelector('#pathRow'),
-    botHint: card.querySelector('#botHint'),
-    botPick: card.querySelector('#rowBotPick'),
-    botSeg: card.querySelector('#botPickSeg'),
+    botPick: card.querySelector('#botPickWrap'),
+    newBot: card.querySelector('#fNewBot'),
+    ok: card.querySelector('#fOk'),
   }
-  // 名册为空 → 直接进「创建全新 Bot」，别让空下拉挡路。
-  let botSource = catalog.bots.length + catalog.sessions.length > 0 ? 'existing' : 'new'
-  let bindScope = 'unbound'
   const botPick = card.querySelector('#fBotPick')
   const fillPick = () => {
-    const want = bindScope === 'unbound'
-    const bots = catalog.bots.filter((b) => want ? !b.bound : b.bound)
-    const sessions = catalog.sessions.filter((s) => want ? !s.bound : s.bound)
+    const tag = (b) => (b.bound ? ` ${esc(view.t('boundTag'))}` : '')
     const groups = []
-    if (bots.length) groups.push(`<optgroup label="${esc(view.t('bindGroupBots'))}">${bots
-      .map((b) => `<option value="${esc(b.id)}" data-kind="bot" data-name="${esc(b.name)}">${esc(b.name)}${b.agent ? ` — ${esc(b.agent)}` : ''}${bindScope === 'bound' ? ' ' + esc(view.t('boundTag')) : ''}</option>`).join('')}</optgroup>`)
-    if (sessions.length) groups.push(`<optgroup label="${esc(view.t('bindGroupSessions'))}">${sessions
-      .map((s) => `<option value="${esc(s.id)}" data-kind="session" data-name="${esc(s.name)}">${esc(s.name)} — ${esc(s.agent)}${s.running ? ' ●' : ''}${bindScope === 'bound' ? ' ' + esc(view.t('boundTag')) : ''}</option>`).join('')}</optgroup>`)
+    if (catalog.bots.length) groups.push(`<optgroup label="${esc(view.t('bindGroupBots'))}">${catalog.bots
+      .map((b) => `<option value="${esc(b.id)}" data-name="${esc(b.name)}">${esc(b.name)}${b.agent ? ` — ${esc(b.agent)}` : ''}${tag(b)}</option>`).join('')}</optgroup>`)
+    if (catalog.sessions.length) groups.push(`<optgroup label="${esc(view.t('bindGroupSessions'))}">${catalog.sessions
+      .map((s) => `<option value="${esc(s.id)}" data-name="${esc(s.name)}">${esc(s.name)} — ${esc(s.agent)}${s.running ? ' ●' : ''}${tag(s)}</option>`).join('')}</optgroup>`)
     botPick.innerHTML = groups.length
       ? groups.join('')
-      : `<option value="">${esc(view.t(bindScope === 'unbound' ? 'bindNoneUnbound' : 'bindNoneBound'))}</option>`
+      : `<option value="">${esc(view.t('bindNone'))}</option>`
   }
-  card.querySelectorAll('#bindScopeSeg [data-scope]').forEach((b) => b.addEventListener('click', () => {
-    bindScope = b.dataset.scope
-    card.querySelectorAll('#bindScopeSeg [data-scope]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
-    fillPick()
-  }))
   fillPick()
   const sync = () => {
     seg.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.kind === kind)))
-    // 来源切换的高亮也要跟着走：以前点了「创建全新 Bot」高亮永远卡在「从已创建中选取」，看着像按钮坏了。
-    card.querySelectorAll('#botPickSeg [data-src]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.src === botSource)))
     const isBot = kind === 'bot'
-    rows.botSeg.hidden = !isBot
-    rows.botPick.hidden = !isBot || botSource !== 'existing'
-    rows.name.hidden = rows.purpose.hidden = kind === 'project' || (isBot && botSource === 'existing')
-    // 建 Bot 的机器/智能体不归画布管：官方「新建 bot」窗口里就有这两项，而画布只预填
-    // 名称+职责，所以 Bot 分支把两行收起来，不让用户填一遍再被窗口覆盖（权责分离）；
+    // Bot 分段只剩两件事：接入一只已有的，或一键拉官方「新建 bot」窗口。名称/职责/机器/
+    // 智能体和「创建」全归官方窗口（权责分离），所以这几行只在 Git 任务/项目分段出现；
+    // 唯独复制节点带着名字来，那趟仍走预填，名称/职责留给我填。
+    rows.botPick.hidden = !isBot || copyBot
+    rows.newBot.hidden = !isBot || copyBot
+    rows.name.hidden = rows.purpose.hidden = (isBot && !copyBot) || kind === 'project'
+    // 建 Bot 的机器/智能体不归画布管：官方「新建 bot」窗口里就有这两项；
     // Git 任务仍要在这里选（它走 orca worktree create --host/--agent，没有官方窗口兜底）。
     rows.host.hidden = rows.agent.hidden = kind !== 'worktree'
     rows.project.hidden = kind !== 'worktree'
     rows.path.hidden = kind !== 'project'
-    rows.botHint.hidden = !(isBot && botSource === 'new')
+    const adopt = isBot && !copyBot
+    rows.ok.textContent = adopt ? view.t('adoptNow') : view.t('create')
+    // Bot 分段里「创建全新 Bot」才是主行动，「接入画布」降为次要（否则两个 primary 打架）。
+    rows.ok.classList.toggle('ghost', adopt)
+    rows.newBot.classList.toggle('ghost', !adopt)
   }
   seg.forEach((b) => b.addEventListener('click', () => {
     // 群聊：CLI/插件都没有建群权限，但画布自己有群聊大框——点了就地建框，不再只是弹提示。
@@ -1830,10 +1837,6 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
     kind = b.dataset.kind
     sync()
   }))
-  card.querySelectorAll('#botPickSeg [data-src]').forEach((b) => b.addEventListener('click', () => {
-    botSource = b.dataset.src
-    sync()
-  }))
   sync()
   const close = () => {
     modal.hidden = true
@@ -1842,6 +1845,14 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
   modal.onclick = (e) => {
     if (e.target === modal) close()
   }
+  // 「创建全新 Bot」：零字段、零预填，点了就直接拉官方「新建 bot」窗口。
+  card.querySelector('#fNewBot').addEventListener('click', async () => {
+    const btn = card.querySelector('#fNewBot')
+    btn.disabled = true
+    btn.textContent = '…'
+    close()
+    await openOfficialBot(positions, linkFrom)
+  })
   card.querySelector('#fOk').addEventListener('click', async () => {
     const okBtn = card.querySelector('#fOk')
     if (kind === 'project') {
@@ -1864,7 +1875,7 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
     }
     const name = card.querySelector('#fName').value.trim()
     const purpose = card.querySelector('#fPurpose').value.trim()
-    if (kind === 'bot' && botSource === 'existing') {
+    if (kind === 'bot' && !copyBot) {
       const opt = card.querySelector('#fBotPick').selectedOptions[0]
       const picked = opt?.value
       if (!picked) {
@@ -1935,7 +1946,9 @@ export async function openCreate(template, at, kind, prefill, linkFrom) {
       toast(String(answer.reason), true)
     }
   })
-  card.querySelector('#fName').focus()
+  // Bot 分段默认聚焦"创建全新 Bot"（表单里唯一能推进创建的按钮）；其余分段仍聚焦名称。
+  const focusEl = kind === 'bot' && !copyBot ? card.querySelector('#fNewBot') : card.querySelector('#fName')
+  focusEl?.focus()
 }
 
 /** 拖线松手落在空白处的菜单：与右键空白画布同款的「新建四项」，选完就地建节点并自动连线。 */

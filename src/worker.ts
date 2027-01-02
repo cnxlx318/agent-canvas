@@ -124,7 +124,8 @@ let workerApi: OrcaWorkerApi | null = null
 // 是 Orca 窗口被抬到前台（弹出菜单需要窗口可用，UIA 层绕不过去）——那正是用户要的"直接跳出来"，
 // 和 computer use 那种"鼠标自己动起来替你点"是两回事。「创建」永远留给人亲手按；连窗口都开不成
 // 时按 Escape 收场（实测它直接关掉这个对话框，而对话框自己的「关闭」钮会连带触发整窗关闭确认）。
-// 每个动作的响应都自带快照，索引就地可用：整条链 5 次调用 ≈ 6s（实测 2.7+1.0+1.0+0.7+0.8）。
+// 每个动作的响应都自带快照，索引就地可用。「创建全新 Bot」不预填，整条链 3 次调用 ≈ 4.3s
+//（实测 2.0+0.8+1.5）；带名字的创建再补两次 SetValue（≈ +1.5s）。
 
 /** 控件标签的多语言候选：优先从 Orca 自带语言包现读（升级也不脱钩），失败退回内置三语。
  *  createMenu=侧边栏 ＋ 钮；menu=菜单里的「新建 bot」项；dialog=对话框标题；
@@ -239,10 +240,11 @@ async function guiEscape(sid: string): Promise<void> {
   await guiRun(['computer', 'press-key', '--app', 'Orca', '--session', sid, '--key', 'Escape', '--no-screenshot'])
 }
 
-/** 拉起官方「新建 bot」窗口并预填名称+职责，到此为止：机器/智能体/「创建」都归官方窗口。
- *  只用控件自带的 Expand/Invoke/SetValue 模式，绝不带 `--restore-window`、绝不用 `type-text`
- *  （见模块顶部取证的两个"绝不"）。顺利路径 5 次调用：取树 → Expand ＋ → 点菜单项 →
- *  写名称 → 写职责；菜单项索引来自 Expand 的响应快照，两个输入框索引来自点菜单项的响应快照。 */
+/** 拉起官方「新建 bot」窗口，到此为止：名称/职责/机器/智能体/「创建」全归官方窗口。
+ *  只用控件自带的 Expand/Invoke 模式，绝不带 `--restore-window`、绝不用 `type-text`
+ *  （见模块顶部取证的两个"绝不"）。「创建全新 Bot」传空名字，顺利路径只剩 3 次调用：
+ *  取树 → Expand ＋ → 点菜单项（实测 2.0+0.8+1.5 ≈ 4.3s，比带预填的 5 次省 ~1.5s）；
+ *  带名字时（复制节点/模板/流程成员）再补两次 SetValue，索引来自点菜单项的响应快照。 */
 async function openOfficialBotDialog(name: string, purpose: string): Promise<{ ok: true } | { ok: false; reason: string }> {
   const L = guiLabelCandidates()
   const fail = (reason: string) => ({ ok: false as const, reason })
@@ -259,6 +261,7 @@ async function openOfficialBotDialog(name: string, purpose: string): Promise<{ o
   if (menu == null) return fail('「新建 bot」菜单没有弹出（可能被其他窗口打断）')
   const opened = await guiRun(['computer', 'click', '--app', 'Orca', '--session', sid, '--element-index', String(menu), '--no-screenshot'])
   if (opened.err) return fail(`点击「新建 bot」菜单项失败：${opened.err}`)
+  if (!name) return { ok: true } // 盲开：窗口里有什么就是什么，一次 SetValue 都不发
   const nameIdx = guiLineIdx(opened.tree ?? '', L.fieldName, ['编辑', 'edit', 'text']) ?? (await guiPollIdx(sid, L.fieldName, ['编辑', 'edit', 'text'], 6000))
   if (nameIdx == null) return fail('官方「新建 bot」窗口没有出现')
   const filled = await guiRun(['computer', 'set-value', '--app', 'Orca', '--session', sid, '--element-index', String(nameIdx), '--value', name, '--no-screenshot'])
@@ -460,7 +463,8 @@ async function loadGroups(orca: OrcaWorkerApi, key: string): Promise<CanvasGroup
 }
 async function loadPendingBots(orca: OrcaWorkerApi, key: string): Promise<PendingBot[]> {
   const v = await orca.storage.get(key)
-  return Array.isArray(v) ? (v as PendingBot[]).filter((p) => typeof p?.name === 'string') : []
+  // 带名字的（name）与盲开的（seen 基线）都是合法意图；其余（旧代发的残渣）丢弃。
+  return Array.isArray(v) ? (v as PendingBot[]).filter((p) => typeof p?.key === 'string' && (typeof p?.name === 'string' || Array.isArray(p?.seen))) : []
 }
 async function loadAudit(orca: OrcaWorkerApi, key: string): Promise<AuditEntry[]> {
   const v = await orca.storage.get(key)
@@ -822,12 +826,30 @@ function k(base: string): string {
     }
 
     const aliveNames = new Set((bots ?? []).map((b) => b.name))
+    // 盲开意图认领：开窗基线（seen）之外新出现的第一只 bot 就是刚在官方窗口建出来的
+    // 那只；写上名字后走下面同一套迁移（落点/连线/模板/清单从 pending:<key> 迁到真节点）。
+    let blindClaimed = false
+    {
+      const taken = new Set<string>()
+      for (const p of store.pending) {
+        if (p.name || !Array.isArray(p.seen)) continue
+        const fresh = (bots ?? []).map((b) => b.name).find((n) => !p.seen!.includes(n) && !taken.has(n))
+        if (!fresh) continue
+        taken.add(fresh)
+        p.name = fresh
+        delete p.seen
+        blindClaimed = true
+        void audit('bot.create-claim', `「${fresh}」按开窗基线认领，接入 ${p.key}`)
+      }
+      if (blindClaimed) await orca.storage.set(k(K_PENDING), jsonSafe(store.pending))
+    }
     await prunePending()
     // 待创建的 bot 在官方窗口里被点「创建」后：意图消失，创建时预置的绑定/布局/模板归属/
     // 清单/连线全部迁移到真 bot 节点上（画布"点了创建就出现在落点"的体验由这里兑现）。
     // 迁移必须赶在 buildScene 之前：snapshot.edges 是 store.edges 的拷贝，改晚了这一轮
     // 的快照就带着被剪掉的 pending: 连线（拖线→建 bot 的连线当场消失，实测）。
-    const pendingAlive = store.pending.filter((p) => aliveNames.has(p.name))
+    // 只处理名字已定的意图（盲开的在上面认领块里已补上名字）。
+    const pendingAlive = store.pending.filter((p): p is PendingBot & { name: string } => typeof p.name === 'string' && aliveNames.has(p.name))
     if (pendingAlive.length > 0) {
       const boundFor = store.bindings ?? {}
       let edgesMoved = false
@@ -868,7 +890,7 @@ function k(base: string): string {
         delete store.nodeTemplates[legacyId]
         if (p.steps?.length && store.stepLists[botId] == null) store.stepLists[botId] = p.steps
       }
-      store.pending = store.pending.filter((p) => !aliveNames.has(p.name))
+      store.pending = store.pending.filter((p) => !p.name || !aliveNames.has(p.name))
       await orca.storage.set(k(K_PENDING), jsonSafe(store.pending))
       await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
       if (edgesMoved) {
@@ -1134,14 +1156,23 @@ function k(base: string): string {
     const expired = store.pending.filter((p) => now - p.createdAt >= PENDING_TTL_MS)
     if (expired.length === 0) return false
     store.pending = store.pending.filter((p) => now - p.createdAt < PENDING_TTL_MS)
+    let edgesCut = false
     for (const p of expired) {
-      const botId = `bot:${p.name}`
-      if (store.bindings?.[botId] === 'canvas') delete store.bindings[botId]
-      delete store.layout[botId]
-      delete store.nodeTemplates[botId]
-      delete store.stepLists[botId]
+      // 带名字的预置在 bot:<名>、盲开的在 pending:<key>；拖线边（带名字的也有！）挂在
+      // pending:<key> 上等认领迁移。超时=放弃：三处一起清，否则留下永远接不通的悬空预置。
+      const ids = [p.name ? `bot:${p.name}` : '', `pending:${p.key}`].filter(Boolean)
+      for (const id of ids) {
+        if (store.bindings?.[id] === 'canvas') delete store.bindings[id]
+        delete store.layout[id]
+        delete store.nodeTemplates[id]
+        delete store.stepLists[id]
+      }
+      const before = store.edges.length
+      store.edges = store.edges.filter((e) => !ids.includes(e.from) && !ids.includes(e.to))
+      if (store.edges.length !== before) edgesCut = true
     }
     await orca.storage.set(k(K_PENDING), jsonSafe(store.pending))
+    if (edgesCut) await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
     await persistBindings()
     await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
     await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
@@ -1152,26 +1183,30 @@ function k(base: string): string {
   /** 记下待创建意图：绑定/落点/模板归属预置到真 bot 的节点 id 上，watcher 盯着 bot 出现，
    *  build 把意图销掉、预置兑现（"官方窗口里点了创建→节点出现在落点"）。写当前板数据；
    *  调用方保证 store.boardId 就是要落的板（node.create/flow.drop 都在当前板上操作）。 */
-  const registerPendingBot = async (botName: string, botPurpose: string, x?: number, y?: number, template?: string, from?: string): Promise<void> => {
-    store.pending = store.pending.filter((p) => p.name !== botName)
+  const registerPendingBot = async (botName: string, botPurpose: string, x?: number, y?: number, template?: string, from?: string, seen?: string[]): Promise<void> => {
+    const blind = !botName
+    if (!blind) store.pending = store.pending.filter((p) => p.name !== botName)
     const key = `pb_${Date.now().toString(36)}`
-    store.pending.push({ key, name: botName, purpose: botPurpose, createdAt: Date.now() })
+    // 盲开（「创建全新 Bot」：画布一个字段都不填）：名字要等 bot 出现才知道，意图记
+    // seen 基线，预置全挂 pending:<key>，认领后由 build 的迁移块搬到真节点。
+    store.pending.push({ key, createdAt: Date.now(), ...(blind ? { seen: seen ?? [] } : { name: botName, purpose: botPurpose }) })
     await orca.storage.set(k(K_PENDING), jsonSafe(store.pending))
+    const host = blind ? `pending:${key}` : `bot:${botName}`
     // 拖线→就地新建 Bot：源节点先连到意图上，bot 出现后 build 把这条边改挂到真节点
     //（迁移块认 pending: 端点）。真节点还不存在，循环检查无从谈起——只能尽力而为。
-    if (from && from !== `bot:${botName}` && !store.edges.some((e) => e.from === from && e.to === `pending:${key}`)) {
+    if (from && from !== host && !store.edges.some((e) => e.from === from && e.to === `pending:${key}`)) {
       store.edges.push({ id: `manual:${from}->pending:${key}`, from, to: `pending:${key}`, kind: 'manual', builtin: false })
       await orca.storage.set(k(K_EDGES), jsonSafe(store.edges))
     }
-    await bindNode(`bot:${botName}`, 'canvas')
+    await bindNode(host, 'canvas')
     if (x != null && y != null) {
-      store.layout[`bot:${botName}`] = { x, y }
+      store.layout[host] = { x, y }
       await orca.storage.set(k(K_LAYOUT), jsonSafe(store.layout))
     }
     // 模板板上建的节点归属当前板（和 worktree 分支同一规则），模板表单建的记模板 id。
     const tplFor = template ? `tpl-${template}` : store.boardId !== MAIN_BOARD_ID ? store.boardId : null
     if (tplFor) {
-      store.nodeTemplates[`bot:${botName}`] = tplFor
+      store.nodeTemplates[host] = tplFor
       await orca.storage.set(K_NODE_TEMPLATES, jsonSafe(store.nodeTemplates))
     }
     ensurePendingWatcher()
@@ -1182,12 +1217,17 @@ function k(base: string): string {
    *  是唯一通道；见模块顶部注释）。窗口打开后才记意图——失败就不留幽灵；真 bot 出现后
    *  watcher/build 把它接上画布落点。x/y=就地连线/放下的落点（没有就按列表自然位置出现）。 */
   const createBotViaOfficialDialog = async (botName: string, botPurpose: string, x?: number, y?: number, template?: string, from?: string): Promise<{ ok: boolean; reason?: string }> => {
-    if ((await testHooks.deps.botList())?.some((b) => b.name === botName)) {
+    if (botName && (await testHooks.deps.botList())?.some((b) => b.name === botName)) {
       return { ok: false, reason: `Bot「${botName}」已存在：可在 Orca 里打开它，或换个名字` }
     }
     const opened = await queueGui(() => openOfficialBotDialog(botName, botPurpose))
-    if (!opened.ok) return { ok: false, reason: `${opened.reason}；可在 Orca 侧边栏 Bots 的 ＋ 手动新建（名称「${botName}」）` }
-    await registerPendingBot(botName, botPurpose, x, y, template, from)
+    if (!opened.ok) {
+      return { ok: false, reason: `${opened.reason}；可在 Orca 侧边栏 Bots 的 ＋ 手动新建${botName ? `（名称「${botName}」）` : ''}` }
+    }
+    // 盲开：窗口已经开着（人还没点创建），此刻的 bot 名单就是"开窗前基线"。放在开窗
+    // 之后取：不多花用户一秒（窗口弹出后总有十几秒填写时间），名单里也不会混进刚建的它。
+    const seen = botName ? undefined : (await testHooks.deps.botList())?.map((b) => b.name) ?? []
+    await registerPendingBot(botName, botPurpose, x, y, template, from, seen)
     return { ok: true }
   }
 
@@ -1730,21 +1770,24 @@ function k(base: string): string {
     if (kind === 'bot') {
       // Bot 创建只走 Orca 官方窗口（宿主没有任何建 bot 的编程接口——实测 HostMethods、
       // commands.run 白名单、深链、CLI 四通道全无，CLI 原文 "A bot can't create a bot"）：
-      // worker 用无障碍树自动化把官方「新建 bot」对话框拉起来并预填，点「创建」的仍是人。
-      const botName = name.replace(/\s*\n\s*/g, ' ').trim()
-      const botPurpose = purpose.replace(/\s*\n\s*/g, ' ').trim()
-      if (!botName) return { ok: false, reason: 'Bot 名称不能为空' }
+      // worker 用无障碍树自动化把官方「新建 bot」对话框拉起来，点「创建」的仍是人。
+      // 名称/职责只有复制节点、模板这类带名字的创建才有；「创建全新 Bot」不填任何东西
+      //（botName 为空=盲开）：叫什么、干什么全在官方窗口里定，画布只记落点与连线意图。
+      const botName = (name ?? '').replace(/\s*\n\s*/g, ' ').trim()
+      const botPurpose = (purpose ?? '').replace(/\s*\n\s*/g, ' ').trim()
       const opened = await createBotViaOfficialDialog(botName, botPurpose, x, y, template, from)
       if (!opened.ok) return opened
       // 模板带的执行清单预先挂到真 bot 节点上（创建完成迁入 stepLists，进度条照常）。
       const tplSteps = TEMPLATES.find((t) => t.id === template)?.steps ?? store.userTpls.find((t) => t.id === template)?.steps
-      if (tplSteps?.length) {
+      if (tplSteps?.length && botName) {
         store.stepLists[`bot:${botName}`] = tplSteps.map((s) => ({ text: s, done: false }))
         await orca.storage.set(k(K_STEPS), jsonSafe(store.stepLists))
       }
-      await audit('bot.create-official', `${botName}（已拉起官方新建 bot 窗口，等待创建）`)
+      await audit('bot.create-official', `${botName || '（未命名）'}（已拉起官方新建 bot 窗口，等待创建）`)
       return { ok: true, openedDialog: true }
     }
+    // Git 任务没有官方窗口兜底：名称/职责/项目必须在这里填齐。
+    if (!name) return { ok: false, reason: '名称不能为空' }
     if (!projectId) return { ok: false, reason: '请选择项目（Git worktree 需要一个项目）' }
     // 建工作区必须走 CLI：host workspace.create 回 `identity:wt2:…` 命名空间的 id，
     // 而节点/layout/绑定全 keyed on `worktree ps` 的 `repoId::path`（实测同一工作区两个
@@ -2294,7 +2337,9 @@ function k(base: string): string {
     if (store.pending.length === 0) return true
     const bots = await testHooks.deps.botList()
     if (!bots) return false
-    if (!store.pending.some((p) => bots.some((b) => b.name === p.name))) return false
+    // 带名字的看它出现没有；盲开的看基线名单外有没有新名字（认领在 build 里做）。
+    const names = new Set(bots.map((b) => b.name))
+    if (!store.pending.some((p) => (p.name ? names.has(p.name) : bots.some((b) => !p.seen?.includes(b.name))))) return false
     await refresh(true)
     return store.pending.length === 0
   }
@@ -2302,7 +2347,8 @@ function k(base: string): string {
   void (async () => {
     if (store.pending.length === 0) return
     const bots = await testHooks.deps.botList()
-    if (bots && store.pending.some((p) => bots.some((b) => b.name === p.name))) await refresh(true)
+    const names = new Set((bots ?? []).map((b) => b.name))
+    if (bots && store.pending.some((p) => (p.name ? names.has(p.name) : bots.some((b) => !p.seen?.includes(b.name))))) await refresh(true)
     else ensurePendingWatcher()
   })().catch(() => undefined)
 
