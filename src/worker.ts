@@ -98,7 +98,7 @@ export type Deps = {
 // from leaking between tests; `waitGuiChain` waits for the background official-dialog chain.
 export const testHooks: { deps: Deps; resetCaches: () => void; waitGuiChain: () => Promise<void>; setBotAvatars: (map: Record<string, string>) => void } = {
   deps: realDeps(),
-  resetCaches: () => { botAvatarMap = {}; botAvatarJson = '' },
+  resetCaches: () => { botAvatarMap = {}; botAvatarJson = ''; guiWarmPlus = null },
   waitGuiChain: guiChainIdle,
   setBotAvatars: (map) => { botAvatarMap = map },
 }
@@ -111,9 +111,9 @@ let workerApi: OrcaWorkerApi | null = null
 // ---- 官方「新建 bot」窗口：只借控件，不借用户的鼠标键盘 ----
 // 宿主没有建 bot 的编程接口（HostMethods/commands.run 白名单、深链、CLI 全部实查无此口；CLI
 // 原文甚至写明 "A bot can't create a bot"，`--offer` 又硬要 bot 会话身份 callerSessionId，插件
-// 进程拿不到）。唯一通道是或卡自身的无障碍树自动化（`orca computer`）。权责就切在这里：
-// 画布只做「把官方窗口拉出来 + 把名称/职责写进控件」，机器、智能体、以及最后那下「创建」
-// 全部归官方窗口——所以表单里也不再有机器/Agent 两行，用户不必填第二遍。
+// 进程拿不到）。唯一通道是 Orca 自身的无障碍树自动化（`orca computer`）。权责就切在这里：
+// 画布只做「把官方窗口拉出来」（带名字的创建再顺手把名称/职责写进控件），机器、智能体、以及
+// 最后那下「创建」全部归官方窗口——所以表单里连名称/职责/机器/Agent 都不再让用户填第二遍。
 //
 // 实测（1.4.x 本机，前台是记事本、Orca 在后台时逐步取证）这条链只用控件自带的模式就够了：
 //   ＋ 钮的 Expand 辅助动作 → 菜单项的 Invoke → 名称/身份的 SetValue，全部 ok:true。
@@ -124,8 +124,11 @@ let workerApi: OrcaWorkerApi | null = null
 // 是 Orca 窗口被抬到前台（弹出菜单需要窗口可用，UIA 层绕不过去）——那正是用户要的"直接跳出来"，
 // 和 computer use 那种"鼠标自己动起来替你点"是两回事。「创建」永远留给人亲手按；连窗口都开不成
 // 时按 Escape 收场（实测它直接关掉这个对话框，而对话框自己的「关闭」钮会连带触发整窗关闭确认）。
-// 每个动作的响应都自带快照，索引就地可用。「创建全新 Bot」不预填，整条链 3 次调用 ≈ 4.3s
-//（实测 2.0+0.8+1.5）；带名字的创建再补两次 SetValue（≈ +1.5s）。
+// 耗时：全树遍历是大头（实测 2.5~5s，--query/--max-elements/--window-index 都省不掉，成本在
+// UIA 遍历不在文本）。所以 ＋ 钮的索引攒成进程内热缓存（见 guiWarmPlus）：冷路读一次全树把索引
+// 记下（3 次调用 ≈4~6s），热路改用 0.27s 的定向读验身 + Expand + 点（实测 ≈2s），验身不过就回退
+// 冷路重读——慢但绝不拿没验过的索引点。每个动作的响应都自带快照，索引就地可用；带名字的创建再
+// 补两次 SetValue（≈ +1.5s）。
 
 /** 控件标签的多语言候选：优先从 Orca 自带语言包现读（升级也不脱钩），失败退回内置三语。
  *  createMenu=侧边栏 ＋ 钮；menu=菜单里的「新建 bot」项；dialog=对话框标题；
@@ -202,12 +205,24 @@ function guiLineIdx(tree: string, labels: string[], roleWords?: string[]): numbe
   return null
 }
 
-/** 一次官方窗口链共用一个 `--session` 命名空间：get-app-state 的 "No change" 增量缓存
- *  按命名空间分（新命名空间必返全新树），而 click/set-value/type-text 只认同一命名空间
- *  里最近一次快照的元素索引（实测：跨命名空间点按报 "not in the current cached
- *  snapshot"）。整条链（取树→点＋→点菜单→预填）必须在同一个 sid 里走。 */
-function guiSession(): string {
-  return `cnxl-canvas-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+/** 官方窗口链的 `--session` 命名空间**固定一个**，不是一次链一个：`--element-index`
+ *  解析的是该命名空间里最近一次快照缓存的 UIA 元素（实测：新命名空间直接报
+ *  "needs a get-app-state snapshot of this app/window first"），固定下来后本模块才能把
+ *  ＋ 钮的索引攒成热缓存，下次开窗口时跳过那 2.5~3.5s 的全树读取（见 guiWarm）。
+ *  实测同一命名空间里索引跨 6s 仍指向同一控件；而界面大改后缓存元素会失效，所以热路
+ *  一律先做一次 0.27s 的定向读验明标签，对不上就回退全树冷路。 */
+const GUI_SID = `cnxl-canvas-${Date.now().toString(36)}`
+
+/** ＋ 钮索引的热缓存：只活在进程里（重启即失，第一次开窗照旧冷路），不进 storage——
+ *  它是界面坐标不是数据。实测同一命名空间里这个索引扛得住开合一轮和 6s 闲置；界面大改
+ *  后会漂到别的控件上，所以热路动手前必做一次定向读验明标签，对不上就回退冷路（=0.1.90
+ *  的老路，慢但稳），绝不拿着没验过的索引点。 */
+let guiWarmPlus: number | null = null
+/** 定向读一个缓存元素（实测 0.26~0.32s，对比全树 2.5~3.5s）。索引已失效、命名空间没
+ *  有快照、或 ＋ 被模态窗挡住时返回 null——热路把它当"缓存不可信"的信号用。 */
+async function guiReadElement(index: number): Promise<string | null> {
+  const { err, tree } = await guiRun(['computer', 'get-app-state', '--app', 'Orca', '--session', GUI_SID, '--element-index', String(index), '--no-screenshot'], 8_000)
+  return err || !tree ? null : tree
 }
 
 /** 跑一次 `orca computer` 动作。返回失败原因（null=成功）与响应自带的界面快照——实测每个
@@ -242,21 +257,61 @@ async function guiEscape(sid: string): Promise<void> {
 
 /** 拉起官方「新建 bot」窗口，到此为止：名称/职责/机器/智能体/「创建」全归官方窗口。
  *  只用控件自带的 Expand/Invoke 模式，绝不带 `--restore-window`、绝不用 `type-text`
- *  （见模块顶部取证的两个"绝不"）。「创建全新 Bot」传空名字，顺利路径只剩 3 次调用：
- *  取树 → Expand ＋ → 点菜单项（实测 2.0+0.8+1.5 ≈ 4.3s，比带预填的 5 次省 ~1.5s）；
+ *  （见模块顶部取证的两个"绝不"）。
+ *  冷路（首次/缓存失效）：取树 → Expand ＋ → 点菜单项，3 次调用（实测 3.4~5.0+0.8+0.9）。
+ *  热路（＋ 索引已攒热，见 guiWarmPlus）：定向读验身 → Expand → 点菜单项，实测
+ *  0.25+0.75+0.85 ≈ 2.0s——全树遍历（实测 2.5~5s、占大头、--query/--max-elements/
+ *  --window-index 都省不掉）整个跳过；验身失败自动落回冷路，慢但永远不拿没验过的索引点。
  *  带名字时（复制节点/模板/流程成员）再补两次 SetValue，索引来自点菜单项的响应快照。 */
 async function openOfficialBotDialog(name: string, purpose: string): Promise<{ ok: true } | { ok: false; reason: string }> {
   const L = guiLabelCandidates()
   const fail = (reason: string) => ({ ok: false as const, reason })
-  const sid = guiSession()
-  const first = await guiRun(['computer', 'get-app-state', '--app', 'Orca', '--session', sid, '--max-elements', '6000', '--no-screenshot'], 30_000)
-  if (first.err || first.tree == null) return fail('无法读取 Orca 界面（computer 自动化不可用）')
-  if (guiLineIdx(first.tree, L.dialog, ['对话框', 'dialog']) != null) return fail('Orca 已经开着一个「新建 bot」窗口：先完成或关闭它再试')
-  const plus = guiLineIdx(first.tree, L.createMenu)
-  if (plus == null) return fail('没找到侧边栏 Bots 区的「新建 bot」按钮（侧边栏可能被折叠）')
+  const sid = GUI_SID
+  let plus: number | null = null
+  if (guiWarmPlus != null) {
+    // 热路验身（实测 4/4 轮开合后索引仍在、标签仍对）：定向读回的元素子树里没有 ＋ 的
+    // 标签就作废。模态窗挡路时 ＋ 读不出内容，同样落到这里 → 回退冷路去报"已开着窗口"。
+    const hot = await guiReadElement(guiWarmPlus)
+    if (hot && L.createMenu.some((label) => hot.includes(label))) plus = guiWarmPlus
+    else guiWarmPlus = null
+  }
+  if (plus == null) {
+    const first = await guiRun(['computer', 'get-app-state', '--app', 'Orca', '--session', sid, '--max-elements', '6000', '--no-screenshot'], 30_000)
+    if (first.err || first.tree == null) return fail('无法读取 Orca 界面（computer 自动化不可用）')
+    if (guiLineIdx(first.tree, L.dialog, ['对话框', 'dialog']) != null) return fail('Orca 已经开着一个「新建 bot」窗口：先完成或关闭它再试')
+    plus = guiLineIdx(first.tree, L.createMenu)
+    if (plus == null) return fail('没找到侧边栏 Bots 区的「新建 bot」按钮（侧边栏可能被折叠）')
+    guiWarmPlus = plus
+  }
   // ＋ 是 ExpandCollapse 控件：走它自带的 Expand 辅助动作开菜单（实测有效）。
   const expanded = await guiRun(['computer', 'perform-secondary-action', '--app', 'Orca', '--session', sid, '--element-index', String(plus), '--action', 'Expand', '--no-screenshot'])
-  if (expanded.err) return fail(`展开「新建 bot」菜单失败：${expanded.err}`)
+  if (expanded.err) {
+    if (guiWarmPlus != null) {
+      // 热索引过了验身却在 Expand 上翻车（界面刚好在动的窗口期）：作废缓存、重读一次树
+      // 再走一遍，用户只多等一次读，不必失败重试。
+      guiWarmPlus = null
+      const first = await guiRun(['computer', 'get-app-state', '--app', 'Orca', '--session', sid, '--max-elements', '6000', '--no-screenshot'], 30_000)
+      plus = first.err || !first.tree ? null : guiLineIdx(first.tree, L.createMenu)
+      if (plus == null) return fail(`展开「新建 bot」菜单失败：${expanded.err}`)
+      guiWarmPlus = plus
+      const retry = await guiRun(['computer', 'perform-secondary-action', '--app', 'Orca', '--session', sid, '--element-index', String(plus), '--action', 'Expand', '--no-screenshot'])
+      if (retry.err) return fail(`展开「新建 bot」菜单失败：${retry.err}`)
+      return openMenuAndFill(sid, L, retry, name, purpose)
+    }
+    return fail(`展开「新建 bot」菜单失败：${expanded.err}`)
+  }
+  return openMenuAndFill(sid, L, expanded, name, purpose)
+}
+
+/** ＋ 已展开之后：点「新建 bot」菜单项，然后（仅带名字的创建）预填名称/职责。 */
+async function openMenuAndFill(
+  sid: string,
+  L: GuiLabels,
+  expanded: { err: string | null; tree: string | null },
+  name: string,
+  purpose: string
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const fail = (reason: string) => ({ ok: false as const, reason })
   const menu = guiLineIdx(expanded.tree ?? '', L.menu, ['菜单项', '菜单', 'menu']) ?? (await guiPollIdx(sid, L.menu, ['菜单项', '菜单', 'menu'], 4000))
   if (menu == null) return fail('「新建 bot」菜单没有弹出（可能被其他窗口打断）')
   const opened = await guiRun(['computer', 'click', '--app', 'Orca', '--session', sid, '--element-index', String(menu), '--no-screenshot'])

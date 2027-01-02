@@ -210,7 +210,7 @@ customize/more/…`），可见性、设置键、点击动作三张表都写死�
 ```bash
 cd <插件目录>
 npx -y -p typescript@5.6 tsc -p .          # 类型检查，应无输出退出 0
-orca plugin test . --json                   # worker 测试：35 pass
+orca plugin test . --json                   # worker 测试：38 pass
 orca plugin validate . --json               # 清单校验：valid true
 orca plugin check . --json                  # 装载检查：errors []
 ```
@@ -243,10 +243,10 @@ orca plugin shot local.agent-canvas --panel canvas --out ./shot.png
   bot"，`bot create --offer` 又硬要 bot 会话身份（`callerSessionId`），插件进程拿不到。唯一通道是
   Orca 自身的无障碍树自动化（`orca computer`）：worker 展开侧边栏 Bots 的 ＋（控件自带的 Expand
   辅助动作）→ 点菜单项「新建 bot」，然后**停手**——「创建」必须由人在官方窗口里亲手按（画布绝不
-  代点，也不碰那个会连带触发"关闭窗口？"的关闭钮）。**「创建全新 Bot」到此为止，一共 3 次调用**
-  （实测 2.0+0.8+1.5 ≈ 4.3s）；带名字的创建（复制节点/模板/流程成员）再补两次 `set-value` 预填
-  名称与职责。**权责：画布只负责"把官方窗口拉出来"，名字/职责/机器/智能体/创建全归官方窗口**，
-  所以表单里既不填名称也不填机器，一个字段都不让你填第二遍。整条链只用控件的 Invoke/Value 模式，
+  代点，也不碰那个会连带触发"关闭窗口？"的关闭钮）。**「创建全新 Bot」到此为止**；带名字的创建
+  （复制节点/模板/流程成员）再补两次 `set-value` 预填名称与职责。**权责：画布只负责"把官方窗口
+  拉出来"，名字/职责/机器/智能体/创建全归官方窗口**，所以表单里既不填名称也不填机器，一个字段
+  都不让你填第二遍。整条链只用控件的 Invoke/Value 模式，
   **绝不带 `--restore-window`、绝不用 `type-text`**——那两个才会把 Orca 拉到前台并接管鼠标键盘
   （实测：不带它们时 Orca 在后台甚至窗口在屏幕外都能开窗口、填值，鼠标一下不碰）。窗口里点创建后
   画布怎么知道是哪只：开窗那一刻记下 `bot list` 基线，名单外新出现的那只就是刚建的，于是兑现预置
@@ -256,8 +256,13 @@ orca plugin shot local.agent-canvas --panel canvas --out ./shot.png
   无障碍树里（实测：收起时树里只有那个 ＋ 钮，`菜单项 新建 bot` 只在 Expand 之后出现，Escape
   之后又消失），没有可点的东西；Orca 的 462 条命令与快捷键表里也没有任何"新建 bot"命令
   （`keybindings.group.bots` 只有 botItemNext/Previous/Back），没有深链、没有 RPC。所以那次
-  Expand 是省不掉的门，链路的耗时大头其实是首屏取树（实测 0.6–3.7s 波动），而索引缓存又活不过
-  一次界面变动（实测闲置 25s 后按旧索引动作报 `不支持的模式`），预热也没法用。
+  Expand 是省不掉的门。真正的大头是**首屏取树**（实测 2.5–5.0s 随界面负载波动；`--query`、
+  `--max-elements`、`--window-index` 都省不掉，因为耗时在 UIA 遍历而不在返回文本）。所以画布
+  把 ＋ 钮的元素索引攒成热缓存：**第二次起用 0.27s 的定向读（`--element-index`，只回那个控件
+  的子树）验明索引还指着 ＋，就直接 Expand → 点，整棵不读**——实测热路 0.25+0.75+0.85 ≈
+  **1.8–2.2s**（连开合 4 轮全部命中），比冷路快 2.5~4s。索引过期（界面重排、侧边栏折叠、
+  模态窗挡路、缓存元素失效）时验身读不回 ＋ 的标签，自动回退冷路重读一次树，**绝不拿没验过
+  的索引点东西**；`No change` 增量缓存在聊天流下从不命中（实测连续 4 次全树都 3.4s），指望不上。
 - **门禁→节点映射是启发式**：用门禁问题文本与工作区的任务名/会话名匹配；匹配不到的待办
   仍会完整出现在收件箱（nodeId 为空），只是不能跳转定位。
 - **审批动作走 CLI**：门禁批准/拒绝经 `orca orchestration gate-resolve`，与 Orca 卡片同源；

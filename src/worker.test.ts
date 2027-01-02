@@ -153,12 +153,14 @@ function guiStub() {
   let stage: 'closed' | 'menu' | 'dialog' = 'closed'
   let prefilledName = ''
   let prefilledPurpose = ''
+  // ＋ 钮在树里的索引：movePlusTo() 模拟界面重排把它挪走（热缓存就此过期）。
+  let plusIdx = 41
   // 真机取证：`orca computer` 的每个动作都回一份"动作之后"的界面快照，索引就地可用。
   // 桩照这个行为来，才能测出 worker 有没有白等一次 get-app-state（那多出来的 ~2.5s 就是
   // 用户等建卡按钮的那点延迟）。
   const snapshot = (): { snapshot: { treeText: string } } => {
     const lines = ['0 window Orca']
-    if (stage === 'closed') lines.push('41 按钮 新建 bot、群聊或文件夹, Secondary Actions: Expand')
+    if (stage === 'closed') lines.push(`${plusIdx} 按钮 新建 bot、群聊或文件夹, Secondary Actions: Expand`)
     if (stage === 'menu') lines.push('36 菜单 新建 bot、群聊或文件夹', '37 菜单项 新建 bot', '38 菜单项 新建群聊', '39 菜单项 新建文件夹')
     if (stage === 'dialog') {
       lines.push(
@@ -171,15 +173,33 @@ function guiStub() {
     }
     return { snapshot: { treeText: lines.join('\n') } }
   }
+  // 定向读（--element-index N）的真机语义：只回"元素 N 及其子树"，而且必须先在同
+  // 命名空间做过一次全树快照，否则直接报错（实测原文 "needs a get-app-state snapshot
+  // of this app/window first"）。热路的验身就靠这个行为，桩必须照做。
+  let sawFullSnapshot = false
+  const subtree = (index: string): { snapshot: { treeText: string } } => {
+    const all = snapshot().snapshot.treeText.split('\n')
+    const own = all.filter((l) => l.trim().startsWith(`${index} `))
+    return { snapshot: { treeText: `App=Orca (pid 1)\nWindow: "Orca", App: Orca.\nShowing element ${index} and its descendants.\n${own.join('\n')}` } }
+  }
   const refused = <T,>(code: string, message: string): CliResult<T> => ({ ok: false, code, message }) as { ok: false; code: string; message: string } & CliResult<T>
   main.testHooks.deps.run = async <T>(args: string[]): Promise<CliResult<T>> => {
     calls.push(args)
     if (args[0] !== 'computer') return { ok: true, result: {} as T }
     const snap = (): CliResult<T> => ({ ok: true, result: snapshot() as T })
-    const idx = args[args.indexOf('--element-index') + 1]
-    if (args[1] === 'get-app-state') return snap()
+    // 取参数必须判在不在：args.indexOf 找不到返回 -1，-1+1=0 会把 'computer' 当成值。
+    const flag = args.indexOf('--element-index')
+    const idx = flag < 0 ? undefined : args[flag + 1]
+    if (args[1] === 'get-app-state') {
+      if (idx == null) {
+        sawFullSnapshot = true
+        return snap()
+      }
+      if (!sawFullSnapshot) return refused('invalid_argument', 'mock: --element-index needs a get-app-state snapshot of this app/window first')
+      return { ok: true, result: subtree(idx) as T }
+    }
     if (args[1] === 'perform-secondary-action') {
-      if (idx !== '41' || args[args.indexOf('--action') + 1] !== 'Expand') return refused('action_forbidden', `测试桩只认 ＋ 钮的 Expand，收到 ${idx}/${args[args.indexOf('--action') + 1]}`)
+      if (idx !== String(plusIdx) || args[args.indexOf('--action') + 1] !== 'Expand') return refused('action_forbidden', `测试桩只认 ＋ 钮的 Expand，收到 ${idx}/${args[args.indexOf('--action') + 1]}`)
       stage = 'menu'
       return snap()
     }
@@ -205,6 +225,17 @@ function guiStub() {
     calls,
     prefilled: () => prefilledName,
     purpose: () => prefilledPurpose,
+    /** 模拟人在官方窗口里自己点掉它（创建完/关掉）：之后 ＋ 又可读，热路才可能命中。 */
+    closeDialog: () => {
+      stage = 'closed'
+    },
+    /** 模拟界面重排：＋ 钮挪到新索引（旧热索引定向读回来的是别的东西/空子树）。 */
+    movePlusTo: (i: number) => {
+      plusIdx = i
+    },
+    fullReads: () => calls.filter((a) => a[1] === 'get-app-state' && !a.includes('--element-index')).length,
+    scopedReads: () => calls.filter((a) => a[1] === 'get-app-state' && a.includes('--element-index')).length,
+    seqFrom: (i: number) => calls.slice(i).map((a) => a.slice(1, 2).join('')),
     expanded: () => calls.some((a) => a[1] === 'perform-secondary-action' && a[a.indexOf('--element-index') + 1] === '41'),
     clicked: (idx: string) => calls.some((a) => a[1] === 'click' && a[a.indexOf('--element-index') + 1] === idx),
     /** 抢前台的两种形态：--restore-window（把窗口拉到前台并接管输入）与 type-text（往前台焦点敲字）。 */
@@ -283,6 +314,76 @@ test('「创建全新 Bot」opens the official window with no prefill and claims
   const after = await state(worker)
   assert.ok(after.snapshot.nodes.some((n) => n.id === 'bot:我自己取的名'), '按基线认领新建的那只')
   assert.deepEqual(after.layout['bot:我自己取的名'], { x: 30, y: 60 }, '落在点新建时的坐标')
+  await worker.deactivate()
+})
+
+test('the second official window skips the full tree read: the ＋ index rides hot from the first', async () => {
+  fixture()
+  const gui = guiStub()
+  main.testHooks.deps.botList = async () => [{ id: 'b1', name: '审查员', agent: 'claude' }]
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  // 第一次：没有热缓存，只能冷路（全树 → Expand → 点）。
+  const first = await worker.request('node.create', { kind: 'bot', x: 10, y: 10 })
+  assert.equal(first.ok, true, String(first.reason))
+  assert.deepEqual(gui.seqFrom(0), ['get-app-state', 'perform-secondary-action', 'click'], '冷路：先读全树找 ＋')
+  assert.equal(gui.fullReads(), 1)
+  assert.equal(gui.scopedReads(), 0, '冷路不做定向读')
+  // 人在窗口里点完创建/关掉：＋ 又可读，索引也还指着它（真机实测开合 4 轮索引不变）。
+  gui.closeDialog()
+  const mark = gui.calls.length
+  const second = await worker.request('node.create', { kind: 'bot', x: 20, y: 20 })
+  assert.equal(second.ok, true, String(second.reason))
+  // 热路：0.27s 的定向读验明 ＋ 还是那个控件，然后直接 Expand → 点——一次全树都不读。
+  assert.deepEqual(
+    gui.seqFrom(mark),
+    ['get-app-state', 'perform-secondary-action', 'click'],
+    `热路的调用序列：${gui.seqFrom(mark).join(' → ')}`
+  )
+  assert.ok(gui.seqFrom(mark)[0].length > 0 && gui.calls[mark].includes('--element-index'), '热路首步必须是定向读（跳过全树遍历，实测省 2.5~5s）')
+  assert.equal(gui.fullReads(), 1, '第二次开窗不许再读一次全树')
+  assert.equal(gui.scopedReads(), 1, '热路只花一次定向读验身')
+  assert.deepEqual(gui.takeover(), [], '热路同样不许抢前台')
+  await worker.deactivate()
+})
+
+test('a stale hot index falls back to the full tree instead of clicking the wrong control', async () => {
+  fixture()
+  const gui = guiStub()
+  main.testHooks.deps.botList = async () => [{ id: 'b1', name: '审查员', agent: 'claude' }]
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  assert.equal((await worker.request('node.create', { kind: 'bot', x: 10, y: 10 })).ok, true)
+  gui.closeDialog()
+  // 界面大改：＋ 挪了索引（真机就是侧边栏折叠/重排会这样）。热索引 41 定向读回来的
+  // 已经不是那个 ＋ 钮 → 必须作废缓存、回退全树，绝不拿它去 Expand。
+  gui.movePlusTo(60)
+  const mark = gui.calls.length
+  const third = await worker.request('node.create', { kind: 'bot', x: 30, y: 30 })
+  assert.equal(third.ok, true, `回退冷路也要成功，实际: ${third.reason}`)
+  const seq = gui.seqFrom(mark)
+  assert.deepEqual(seq, ['get-app-state', 'get-app-state', 'perform-secondary-action', 'click'], `验身失败后的序列：${seq.join(' → ')}`)
+  assert.ok(gui.calls[mark].includes('--element-index'), '第一步是定向读验身（失败才补全树）')
+  assert.ok(gui.calls[mark + 1].includes('--max-elements'), '验身不过 → 重读全树')
+  assert.ok(gui.calls[mark + 2].includes('--element-index') && gui.calls[mark + 2].includes('60'), 'Expand 用的是新读到的索引，不是过期的 41')
+  await worker.deactivate()
+})
+
+test('with the official window already open, the hot path still refuses a second one', async () => {
+  fixture()
+  const gui = guiStub()
+  main.testHooks.deps.botList = async () => [{ id: 'b1', name: '审查员', agent: 'claude' }]
+  const worker = await mountWorker(main, { host: host() })
+  await state(worker)
+  assert.equal((await worker.request('node.create', { kind: 'bot', x: 10, y: 10 })).ok, true)
+  // 窗口还开着（人没点创建也没关）就再点一次：热路验身读不到 ＋ → 回退全树 → 报可读原因，
+  // 绝不凭空叠一个窗口，也不许按 Escape（会退掉画布全屏）。
+  const twice = await worker.request('node.create', { kind: 'bot', x: 20, y: 20 })
+  assert.equal(twice.ok, false)
+  assert.ok(String(twice.reason).includes('已经开着'), `要说清已经有一个：${twice.reason}`)
+  assert.equal(gui.calls.some((a) => a[1] === 'press-key'), false, '没开成新窗口就不许按 Escape')
+  assert.equal(gui.expanded(), true, '第一次的 Expand 照常')
+  assert.equal(gui.calls.filter((a) => a[1] === 'perform-secondary-action').length, 1, '第二次不许再 Expand ＋')
   await worker.deactivate()
 })
 
